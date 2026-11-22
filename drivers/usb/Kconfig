@@ -129,6 +129,16 @@ config USB_HUB_DEBOUNCE_TIMEOUT
 	  value = 1s because some usb device needs around 1.5s to be initialized
 	  and a 2s value should solve detection issue on problematic USB keys.
 
+config USB_HUB_PORT_ENUM_RETRY
+	bool "Reset the hub port and retry when device enumeration fails"
+	default y
+	help
+	  When enumerating a newly connected device fails, reset the hub port and try again, up to 4 attempts in total (PORT_INIT_TRIES in Linux drivers/usb/core/hub.c). Some USB sticks do not answer the first GET_DESCRIPTOR after the host controller has been re-initialised and work on the second attempt.
+
+	  Each attempt is the whole usb_scan_device() (usb_new_device() without DM_USB): address and descriptors, SET_CONFIGURATION, driver binding and probe of the new device, including the class driver probe. For a hub that probe configures the hub itself; its downstream ports are put on the scan list and enumerated by the outer usb_device_list_scan(), so a failure behind the hub is not reported back and does not cause a retry here. An error from any of these steps resets the port and retries. Linux hub_port_connect() retries hub_port_init() and usb_new_device() (configuration descriptors and device_add()); a failing interface driver probe does not fail usb_new_device() there, so Linux does not reset the port for it. Linux also power-cycles the port halfway through the retries, which is not done here.
+
+	  A device that keeps failing adds up to three more attempts to "usb start", each costing a port reset plus the timeout of the transfer that failed. Ignored or unsupported devices (-ENODEV) are not retried. Say N for the upstream behaviour: one attempt and no extra messages.
+
 if SPL_USB_HOST
 
 comment "USB peripherals in SPL"
