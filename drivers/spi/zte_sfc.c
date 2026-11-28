@@ -2,15 +2,9 @@
 /*
  * 中兴微 ZX2791xx 的 SPI Flash 控制器（SFC，原厂 DT 的 spifc）：SPI-MEM 主控，PIO + 64 字节 FIFO，单片选。
  *
- * 寄存器图、位域与“操作 → 寄存器值”的编码在 zte_sfc.h（含出处与核对状态）；本文件只做轮询执行：
- *   使能 → 等空闲 → 写命令/模式/格式/地址/长度 → 清 FIFO、清状态 → 置 START → 边收发 FIFO → 等完成位 → 查错。
- * 序列依 ZX279131 原厂 4.1.25 内核（spifc_enable/config_cmd/clear_fifo/clear_int/cmd_end）与同族 133 驱动
- * （流式收发、不限单次长度）。
+ * 寄存器图、位域与“操作 → 寄存器值”的编码在 zte_sfc.h（含出处与核对状态）；本文件只做轮询执行：使能 → 等空闲 → 写命令/模式/格式/地址/长度 → 清 FIFO、清状态 → 置 START → 边收发 FIFO → 等完成位 → 查错。序列依 ZX279131 原厂 4.1.25 内核（spifc_enable/config_cmd/clear_fifo/clear_int/cmd_end）与同族 133 驱动（流式收发、不限单次长度）。
  *
- * 本版不动时钟、复位与片选路由：这些在原厂启动链（bootROM、原厂 U-Boot）里已经配好，内存加载验收（U-Boot 作为
- * payload 由原厂 Linux 交接进来）时原样继承。133 驱动经 syscon 写 LSP 寄存器 0x2c 的 bit29 选片选，131 的片选路由
- * 没有核对（原厂 4.1.25 内核的 zte_spifc_dt_probe/spifcnand_nand_int 里没有这类写），独立启动前必须核对——
- * 见 devices/openwrt/zte-f7610m/tools/u-boot/README.md 的“缺口与路线图”。
+ * 本版不动时钟、复位与片选路由：这些在原厂启动链（bootROM、原厂 U-Boot）里已经配好，内存加载验收（U-Boot 作为 payload 由原厂 Linux 交接进来）时原样继承。133 驱动经 syscon 写 LSP 寄存器 0x2c 的 bit29 选片选，131 的片选路由没有核对（原厂 4.1.25 内核的 zte_spifc_dt_probe/spifcnand_nand_int 里没有这类写），独立启动前必须核对——见 devices/openwrt/zte-f7610m/tools/u-boot/README.md 的“缺口与路线图”。
  */
 
 #include <dm.h>

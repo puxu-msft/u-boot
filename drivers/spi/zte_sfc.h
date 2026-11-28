@@ -2,14 +2,12 @@
 /*
  * 中兴微 ZX2791xx 的 SPI Flash 控制器（SFC，原厂 DT 写作 spifc）：寄存器图与“SPI 存储操作 → 寄存器值”的编码。
  *
- * 编码是纯函数，只依赖 <linux/types.h>：驱动（zte_sfc.c）与主机侧自测（devices/openwrt/zte-f7610m/tools/u-boot/selftest/）共用同一份，
- * 不在自测里另抄一遍。
+ * 编码是纯函数，只依赖 <linux/types.h>：驱动（zte_sfc.c）与主机侧自测（devices/openwrt/zte-f7610m/tools/u-boot/selftest/）共用同一份，不在自测里另抄一遍。
  *
  * 寄存器偏移与位域的出处（三方核对，ZX279131）：
  *   (1) 原厂 DT：fdt-131G.dts 的 spifc@0x10d0f000，reg = 0x10d0f000 + 0x40000，compatible "zte,ZX279131-spifc"；
  *   (2) 原厂 4.1.25 内核的 spifc_* 反汇编（build/vendor-kernel/vmlinux.elf，函数地址见各宏的注释）；
- *   (3) 同族 ZX279133 的 SFC 驱动（coolsnowwolf-lede target/linux/zte/patches-7.3/180-spi-zx279133-sfc.patch，
- *       其作者自述“从原厂 ELF 还原”）。
+ *   (3) 同族 ZX279133 的 SFC 驱动（coolsnowwolf-lede target/linux/zte/patches-7.3/180-spi-zx279133-sfc.patch，其作者自述“从原厂 ELF 还原”）。
  * 三者一致的在宏注释里写“已核对”；只有 133 驱动给出而 131 原厂内核没有覆盖到的，写“未核对”。
  */
 #ifndef __ZTE_SFC_H
@@ -95,8 +93,7 @@ struct zx_sfc_regs {
 };
 
 /*
- * 控制器能不能执行这个操作（纯判定）。限制来自两处：控制器本身（命令相位恒为 1 线、地址最多 4 字节、不支持 DTR），
- * 与上面 FORMAT 的字段宽度（dummy 整字节 4 位、零头时钟 3 位，数据线数只有一个编码位）。
+ * 控制器能不能执行这个操作（纯判定）。限制来自两处：控制器本身（命令相位恒为 1 线、地址最多 4 字节、不支持 DTR），与上面 FORMAT 的字段宽度（dummy 整字节 4 位、零头时钟 3 位，数据线数只有一个编码位）。
  */
 static inline bool zx_sfc_op_supported(const struct zx_sfc_op *op)
 {
@@ -115,8 +112,7 @@ static inline bool zx_sfc_op_supported(const struct zx_sfc_op *op)
 	if (op->data_dir != ZX_SFC_DATA_NONE && op->data_buswidth != 1 && op->data_buswidth != 2 && op->data_buswidth != 4)
 		return false;
 	/*
-	 * FORMAT 只有一个“地址走多线”位和数据线数的编码：地址、dummy、数据一旦有多线就必须同线数（SPI NAND 的
-	 * 1S-2S-2S、1S-4S-4S 本来就是这样），不同线数的组合编不出来，如实拒绝而不是静默编错。
+	 * FORMAT 只有一个“地址走多线”位和数据线数的编码：地址、dummy、数据一旦有多线就必须同线数（SPI NAND 的 1S-2S-2S、1S-4S-4S 本来就是这样），不同线数的组合编不出来，如实拒绝而不是静默编错。
 	 */
 	if (op->addr_nbytes && op->addr_buswidth > 1) {
 		if (op->data_dir != ZX_SFC_DATA_NONE && op->data_buswidth != op->addr_buswidth)

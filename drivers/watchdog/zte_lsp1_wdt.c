@@ -3,17 +3,12 @@
  * 中兴微 ZX2791xx 的 LSP1 看门狗（原厂 DT 的 compatible "zte,lsp1-watchdog"，ZX279131 有两颗：0x14f09000、0x14f0a000）。
  *
  * 寄存器与序列（三方核对，ZX279131）：
- *   (1) 原厂 4.1.25 内核的 watchdog_enable（0xffffffc000411ce0）与 hw_watchdog_reset（0xffffffc000411a20）反汇编：
- *       解锁 LOCK(+0x1c)=KEY → CONFIG(+0x04)=KEY|0x1f00 → LOAD(+0x08)=KEY|(速率*秒数-1) → FEED(+0x18) 读后写 KEY|(值^0x3c)
- *       → 轮询 STATUS(+0x10) 的 bit1（就绪）→ LOCK=KEY|1；日常喂狗（超时不变）是 FEED=KEY|(FEED^0xc)；
- *   (2) 同族 133 的看门狗驱动（coolsnowwolf-lede target/linux/zte/patches-7.3/140-watchdog-zx279133.patch）同样的寄存器与 KEY，
- *       喂狗异或 0x3c；
- *   (3) 2026-11-29 上机只读预检（captures/20261129-kexec-preflight/run-20261129-001812/wdt-regs.txt）读到的原厂在跑的现值：
- *       +0x04 低 16 位 0x1f00、+0x08 = 0x3fff（16 秒 × 1024 Hz - 1）、+0x10 = 0x292/0x252，与上面的常量吻合。
+ *   (1) 原厂 4.1.25 内核的 watchdog_enable（0xffffffc000411ce0）与 hw_watchdog_reset（0xffffffc000411a20）反汇编：解锁 LOCK(+0x1c)=KEY → CONFIG(+0x04)=KEY|0x1f00 → LOAD(+0x08)=KEY|(速率*秒数-1) → FEED(+0x18) 读后写 KEY|(值^0x3c) → 轮询 STATUS(+0x10) 的 bit1（就绪）→ LOCK=KEY|1；日常喂狗（超时不变）是 FEED=KEY|(FEED^0xc)；
+ *   (2) 同族 133 的看门狗驱动（coolsnowwolf-lede target/linux/zte/patches-7.3/140-watchdog-zx279133.patch）同样的寄存器与 KEY，喂狗异或 0x3c；
+ *   (3) 2026-11-29 上机只读预检（captures/20261129-kexec-preflight/run-20261129-001812/wdt-regs.txt）读到的原厂在跑的现值：+0x04 低 16 位 0x1f00、+0x08 = 0x3fff（16 秒 × 1024 Hz - 1）、+0x10 = 0x292/0x252，与上面的常量吻合。
  *   三方一致，已核对。本驱动的喂狗取原厂内核日常路径的 0xc。
  *
- * 计数速率（1024 Hz）：原厂内核 dmesg 打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”，取自 133 的 32768 Hz 输入除 32；
- * 这里写成 DT 的 clock-frequency，不去取时钟（U-Boot 没有这颗 SoC 的 clk 驱动）。
+ * 计数速率（1024 Hz）：原厂内核 dmesg 打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”，取自 133 的 32768 Hz 输入除 32；这里写成 DT 的 clock-frequency，不去取时钟（U-Boot 没有这颗 SoC 的 clk 驱动）。
  *
  * 到期动作（复位还是中断）没有取证；内存加载验收时它是兜底：U-Boot 不喂就会按原厂配置到期回原厂系统。
  */
