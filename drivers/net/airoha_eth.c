@@ -2539,6 +2539,15 @@ static int do_gphy(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]
 	}
 	if (!strcmp(argv[1], "reset") && argc == 3 &&
 	    (!strcmp(argv[2], "quick") || !strcmp(argv[2], "hold"))) {
+		/*
+		 * 先停网口，并把“上一个网络协议”记成非 netconsole：netconsole 输出过之后网口留在只改状态的半停，下一次 net_loop 不调驱动的 start（net/net.c 的 eth_is_on_demand_init），复位后会直接在断着的链路上收发；
+		 * 这样之后第一次用网（网络命令，或 stdout 含 nc 时的下一行输出）照开机第一次那样重新启动网口、经过链路等待。
+		 */
+		eth_halt();
+#if !IS_ENABLED(CONFIG_NET_LWIP)
+		/* 上一个协议只有传统网络栈有；lwIP 栈每次都按需启动网口（net-lwip.h 的 eth_is_on_demand_init 恒为真） */
+		eth_set_last_protocol(BOOTP);
+#endif
 		en7528_gsw_pulse(eth, !strcmp(argv[2], "hold"));
 		/* 复位是故意让链路失效：上一次等链路超时的记号作废，之后的 start 照常等（否则一轮超时会让后面每一轮都立刻 -ENOLINK） */
 		eth->link_wait_timedout = 0;
@@ -2565,6 +2574,6 @@ static int do_gphy(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]
 
 U_BOOT_CMD(gphy, 4, 0, do_gphy, "EN7528 internal GPHY test hooks",
 	   "dump - print PHY 9-12 id/page/BMCR/BMSR/CTRL1000/STAT1000, switch port PMSR and the PHY 9 Rext trim (also into env gphyregs)\n"
-	   "gphy reset quick|hold - pulse the switch (GSW) reset, quick like tcboot before it jumps to U-Boot, hold like the vendor kernel, then redo the switch setup\n"
+	   "gphy reset quick|hold - stop the network device, pulse the switch (GSW) reset, quick like tcboot before it jumps to U-Boot, hold like the vendor kernel, then redo the switch setup; the next use of the network (a network command, or the next line of output when stdout includes nc) restarts the device and waits for the link\n"
 	   "gphy setup [rext] [adv100] - Rext trim on PHY 9 and/or advertise only 10/100 and restart autoneg (env gphysetup)");
 #endif
