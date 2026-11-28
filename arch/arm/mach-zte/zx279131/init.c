@@ -5,6 +5,7 @@
  * 当前只支持“U-Boot 作为 payload”：入口在映像头（MMU 关，DDR 已由原厂启动链和原厂 Linux 初始化好，不训练 DDR、不做整机复位）。内存容量只从 DT 的 memory 节点取，不读任何控制器寄存器；上限给原厂保留区留出来（原厂内核运行期把 [0x9d000000, 0xa0000000) 留给 NP/PON/加密引擎的缓冲与原厂 U-Boot 的常驻段，见 README）。
  */
 
+#include <cpu_func.h>
 #include <fdtdec.h>
 #include <init.h>
 #include <wdt.h>
@@ -12,6 +13,7 @@
 #include <linux/sizes.h>
 #include <asm/armv8/mmu.h>
 #include <asm/global_data.h>
+#include <asm/io.h>
 #include <asm/system.h>
 
 DECLARE_GLOBAL_DATA_PTR;
@@ -90,6 +92,23 @@ int dram_init_banksize(void)
 	return 0;
 }
 
+/*
+ * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（zte,handoff-record：起点与长度）第一个字写魔数 zte,handoff-marker-magic，并把缓存写回 DRAM——PSCI 整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。PSCI 复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
+ */
+static void zx279131_mark_handoff_record(void)
+{
+	ofnode mem = ofnode_path("/memory@80000000");
+	u32 magic = ofnode_read_u32_default(mem, "zte,handoff-marker-magic", 0);
+	u32 rec[2];
+
+	if (!magic || ofnode_read_u32_array(mem, "zte,handoff-record", rec, 2))
+		return;
+	if (rec[1] < sizeof(magic) || rec[0] < gd->ram_base || rec[0] + rec[1] > gd->ram_base + gd->ram_size)
+		return;
+	writel(magic, (void *)(uintptr_t)rec[0]);
+	flush_dcache_range(rec[0], rec[0] + sizeof(magic));
+}
+
 void reset_cpu(void)
 {
 	/*
@@ -97,6 +116,7 @@ void reset_cpu(void)
 	 * psci_system_reset() 是 __noreturn：SMC 返回后原地空转，没有人调 schedule()、也就没有人喂狗，看门狗到期（16 秒）整机复位回原厂；
 	 * 先停喂是防御：此后这条路径上不会再有周期任务把狗喂下去，PSCI 没生效时看门狗一定到期；平时命令行空等输入、倒计时、读写 NAND 都会调 schedule() 喂狗，所以回原厂的主路径是 bootcmd 的定时 reset。
 	 */
+	zx279131_mark_handoff_record();
 	if (IS_ENABLED(CONFIG_WDT))
 		wdt_stop_all();
 	psci_system_reset();
