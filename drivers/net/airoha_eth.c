@@ -1911,8 +1911,8 @@ static int airoha_eth_port_probe(struct udevice *dev)
 #define EN751221_GPHY_ADDR(_port)	(8 + (_port))
 
 /*
- * 开始收发前，等正在与对端自协商的用户口把链路建起来：SoC 复位或对端重启之后 GPHY 要重新协商，这期间发出的帧都丢了，网络层要过 CONFIG_ARP_TIMEOUT 才重发 ARP。
- * 只等有对端的口：MAC 链路（PMSR，交换芯片轮询 PHY 得来）已经起来的口不等；MII_EXPANSION 的 EXPANSION_NWAY 为 0 的口没有正在协商的对端（没插线、对端关机），也不等，所以不插线不增加启动时间。GS2107 实测 GPHY 断电再上电后约 1.6 s 收到对端的协商码字、EXPANSION_NWAY 置位，约 3.1 s 链路起来；对端重新开始协商较慢时码字到得更晚（同一主机网卡另几次断电后 10 s 以上才重新连上，2–3 s 时码字还没到）。码字到达之前看不出有没有对端，那段时间里发出的 ARP 靠网络层重发（每 CONFIG_ARP_TIMEOUT 一次，到 CONFIG_NET_RETRY_COUNT 或环境变量 arpretrycount 放弃）。
+ * 开始收发前，等正在与对端自协商的用户口把链路建起来：SoC 复位或对端重启之后 GPHY 要重新协商，这期间发出的帧都丢了，网络层要过一个 ARP 重发间隔（CONFIG_ARP_TIMEOUT，或运行期的 env arptimeout）才重发 ARP。
+ * 只等有对端的口：MAC 链路（PMSR，交换芯片轮询 PHY 得来）已经起来的口不等；MII_EXPANSION 的 EXPANSION_NWAY 为 0 的口没有正在协商的对端（没插线、对端关机），也不等，所以不插线不增加启动时间。GS2107 实测 GPHY 断电再上电后约 1.6 s 收到对端的协商码字、EXPANSION_NWAY 置位，约 3.1 s 链路起来；对端重新开始协商较慢时码字到得更晚（同一主机网卡另几次断电后 10 s 以上才重新连上，2–3 s 时码字还没到）。码字到达之前看不出有没有对端，那段时间里发出的 ARP 靠网络层重发（每个重发间隔一次，到 CONFIG_NET_RETRY_COUNT 或环境变量 arpretrycount 放弃）。
  * 上限与 phylib 等自协商相同（phy_aneg_timeout 环境变量，缺省 CONFIG_PHY_ANEG_TIMEOUT），Ctrl-C 可中断；超时（或被中断）的口记下来，之后的 start 不再等它，直到它的链路起来，免得协商不成的口让每次 start（含 netconsole 每次发送）都等满上限。结果只打印到串口：eth start 期间 netconsole 发不出去。
  * 环境变量 ethlinkrequired 为真（y、1、t）时是“必须有链路”模式，给网络启动探测用：除了上面的等待，还要等到至少一个用户口的 MAC 链路起来（对端还没开始发协商码字、EXPANSION_NWAY 为 0 时也等），上限同样是 phy_aneg_timeout；到上限仍没有一个口有链路就返回 -ENOLINK，start 失败、tftpboot 随即失败（eth_init 把 start 的错误码交回 net_loop），探测据此跳过网络一级，不再为没插线、对端不在耗满 ARP 超时。这次超时之后、看到任一口链路起来之前，后续 start 只等正在协商的口、不再为“必须有链路”等满上限。不设这个变量时行为同上一段。
  * 每次等待的毫秒数写进运行期变量 ethlinkwaitms（只在内存里），供网络取到的启动脚本经 netconsole 打出来、实测链路等待。
