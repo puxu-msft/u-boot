@@ -18,8 +18,8 @@
 #include <linux/types.h>
 
 /* ---- 寄存器偏移 ---- */
-#define ZX_SFC_CTRL		0x04	/* bit0 START（已核对：vendor spifc_start 0xffffffc000373310 置 bit0，spifc_cmd_end 之外别处读它判忙） */
-#define ZX_SFC_TRIGGER		0x08	/* bit0 使能、bit1 忙（已核对：vendor spifc_enable 0xffffffc0003732f0：bit1 未置时置 bit0） */
+#define ZX_SFC_CTRL		0x04	/* bit0 START（置位已核对：vendor spifc_start 0xffffffc000373310；“置位后自行落下、可当空闲判据”取自 133 驱动，原厂内核走过的路径没读它，未核对） */
+#define ZX_SFC_TRIGGER		0x08	/* bit0 使能；bit1 含义未定（已核对的只是动作：vendor spifc_enable 0xffffffc0003732f0 在 bit1 没置位时置 bit0，且不清它） */
 #define ZX_SFC_CFG		0x0c	/* 0x1c440 清 FIFO 位组、bit16 时钟暂停（已核对：vendor spifc_clear_fifo 0xffffffc000373328 以 RMW 或上 0x1c440，spifc_clkpause_en 动 bit16） */
 #define ZX_SFC_MODE		0x10	/* 见 ZX_SFC_MODE_*（已核对：vendor spifc_config_cmd 0xffffffc000373640 末段按字段组装） */
 #define ZX_SFC_FORMAT		0x14	/* 见 ZX_SFC_FORMAT_*（已核对：同上，spifc_config_mode 0xffffffc000373cc0 动 FORMAT 的低 3 位） */
@@ -34,7 +34,7 @@
 
 #define ZX_SFC_CTRL_START		(1U << 0)
 #define ZX_SFC_TRIGGER_ENABLE		(1U << 0)
-#define ZX_SFC_TRIGGER_BUSY		(1U << 1)
+#define ZX_SFC_TRIGGER_BIT1		(1U << 1)
 #define ZX_SFC_CFG_CLEAR_FIFO		0x0001c440U
 #define ZX_SFC_STATUS_DONE		(1U << 0)
 #define ZX_SFC_STATUS_ERROR		0x36U
