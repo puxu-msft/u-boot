@@ -724,4 +724,12 @@ config ZTE_SFC
 	help
 	  Enable the SPI-MEM driver for the SPI flash controller of the ZTE ZX2791xx SoCs (named spifc in the vendor device tree). It drives the 64-byte FIFO in PIO mode with single, dual and quad data lanes and is used to reach the SPI NAND on these SoCs. The clocks, resets and chip-select route are expected to be configured by the earlier boot stage.
 
+	  The driver has a flash red line gate: block erase and program execute operations that fall into the byte ranges listed in the device tree (zte,redline-ranges, the first 1 MiB holding the boot ROM and the vendor U-Boot on the ZXHN F7610M) are refused, with a list of what they would touch, unless the environment variable redline_ack is set to yes. The gate sits in the controller so that the whole device, its partitions and any layer on top of them are covered.
+
+config ZTE_SFC_MODEL
+	bool "Software model of the ZTE SFC and a SPI NAND (test builds only)"
+	depends on ZTE_SFC
+	help
+	  Replace the controller registers of the ZTE SFC driver by an in-memory model of the register file and of a HYF2GQ4UAACAE-like SPI NAND (256 MiB, the first 8 blocks pre-filled with 0x5a), so that the spi-nand core, the HYF table entry, the mtd commands and the red line gate run end to end under QEMU. The model also checks the register sequences against the vendor sequence and the data sheet command table and reports violations on the console. Never enable this for real hardware.
+
 endif # menu "SPI Support"
