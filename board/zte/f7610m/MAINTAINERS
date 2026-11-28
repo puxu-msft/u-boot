@@ -1,0 +1,13 @@
+ZTE ZXHN F7610M (Sanechips ZX279131)
+M:	xp <a.xp@live.com>
+S:	Maintained
+F:	arch/arm/mach-zx279/
+F:	board/zte/f7610m/
+F:	configs/zx279131_f7610m_defconfig
+F:	configs/zx279131_f7610m_qemu_defconfig
+F:	include/configs/zx279131.h
+F:	arch/arm/dts/zx279131-f7610m*
+F:	drivers/serial/serial_zx279_pl011.[ch]
+F:	drivers/spi/zx279_sfc*
+F:	drivers/watchdog/zx279_lsp1_wdt.c
+F:	drivers/mtd/nand/spi/heyangtek.c

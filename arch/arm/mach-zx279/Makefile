@@ -2,4 +2,4 @@
 
 obj-y	+= cpu.o
 
-obj-$(CONFIG_TARGET_ZX279131) += zx279131/
+obj-$(CONFIG_ZX279131) += zx279131/

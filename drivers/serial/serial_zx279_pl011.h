@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0+ */
 /*
- * 中兴微 ZX2791xx 的 UART：PL011 的功能子集，寄存器布局与 ARM 原版不同（DR、FR 等整体偏移）。
- * 纯寄存器定义与波特率除数计算，驱动（serial_zte_pl011.c）、调试串口与主机侧自测共用。
+ * 中兴微 ZX279 系列的 UART：PL011 的功能子集，用的是中兴微 ZX 系列的寄存器布局（主线 Linux 5.4 的 vendor_zte、ZX_UART011_*），与 ARM 原版不同（DR、FR 等整体偏移）。
+ * 纯寄存器定义与波特率除数计算，驱动（serial_zx279_pl011.c）、调试串口与主机侧自测共用。
  *
  * 布局出处（三方核对，ZX279131）：
  *   (1) 原厂 DT：fdt-131G.dts 的 serial@10d0d000（compatible "zte,pl011-uart"），chosen 里 earlyprintk=pl011,0x10d0d000；
  *   (2) 原厂 4.1.25 内核（build/vendor-kernel/vmlinux.elf）：pl011_printch（0xffffffc0000926e0）直接轮询 base+0x14 的 bit5 再写 base+0x04；驱动里的 pl011_putc（0xffffffc0003267d0）轮询寄存器偏移表的 6 号项的 bit5，那张表（vmlinux.elf 文件偏移 0x9034e8，u16 数组 0x04,0x04,0x08,0,0,0,0x14,0x1c,0x20,0x24,0x28,0x30,0x34,0x38,0x40,0x3c,0x48,0x4c,0x50）的 6 号项正是 0x14，表里另有 0x24、0x28、0x30、0x34、0x40、0x4c，取值与相对顺序和主线 ZX 常量一致；
- *   (3) 主线 Linux 的 ZX_UART011_* 常量（include/linux/amba/serial.h，zx296702 一族）与同族 133 的 DT 用法。
+ *   (3) 主线 Linux 的 ZX_UART011_* 常量（include/linux/amba/serial.h，zx296702 一族）与同族 ZX279133 的 DT 用法。
  * 三者在 DR/FR 偏移与 TXFF（bit5）上一致，标“已核对”；IBRD/FBRD/LCRH/CR/IMSC/ICR 的取值都在原厂偏移表里，但原厂 4.1.25 主线版没有这张表、表项序号对应哪个寄存器名没有逐项证明（名称按主线的顺序对应），标“取值已核对、名称对应未证”；FR 的 BUSY：原厂 pl011_tx_empty（0xffffffc0003268b0）用 (fr_busy | TXFF) 判发送空，fr_busy 取自原厂的 UART 变体数据（0xffffffc0009831e4，在 0xffffffc000326624 存进 uap+408），值是 0x300（bit8、bit9），已核对；TXFE 在这个布局里的位置没有核对，本驱动不读它。
  */
-#ifndef __SERIAL_ZTE_PL011_H
-#define __SERIAL_ZTE_PL011_H
+#ifndef __SERIAL_ZX279_PL011_H
+#define __SERIAL_ZX279_PL011_H
 
 #include <linux/types.h>
 
@@ -57,4 +57,4 @@ static inline bool zx_uart_divisors(u32 clock, u32 baud, u32 *ibrd, u32 *fbrd)
 	return true;
 }
 
-#endif /* __SERIAL_ZTE_PL011_H */
+#endif /* __SERIAL_ZX279_PL011_H */

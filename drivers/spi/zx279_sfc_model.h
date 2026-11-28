@@ -2,17 +2,17 @@
 /*
  * 中兴微 SFC 寄存器组加一颗 HYF2GQ4UAACAE 型 SPI NAND 的软件模型：只用于测试，绝不能进真机的配置。
  *
- * 用途有两处，共用这一份：主机侧自测（devices/openwrt/zte-f7610m/tools/u-boot/selftest/）把 zte_sfc.h 里的执行器接在它上面，跑读写擦序列和红线门；QEMU 变体（ZTE_SFC_MODEL）让 zte_sfc.c 的 SPI-MEM 主控改走它，于是 spi-nand 核心、HYF 表项、mtd 命令与红线门在 QEMU 里整条链路真跑。
+ * 用途有两处，共用这一份：主机侧自测（devices/openwrt/zte-f7610m/tools/u-boot/selftest/）把 zx279_sfc.h 里的执行器接在它上面，跑读写擦序列和红线门；QEMU 变体（ZX279_SFC_MODEL）让 zx279_sfc.c 的 SPI-MEM 主控改走它，于是 spi-nand 核心、HYF 表项、mtd 命令与红线门在 QEMU 里整条链路真跑。
  *
- * 模型按“驱动写进来的寄存器值”执行，不看驱动的意图：寄存器序列与原厂 131 内核的 NAND 路径（nand_get_feature / nand_page_load，见 zte_sfc.h）一致才算过。它同时是一台契约检查器，驱动给出下面任何一种就记一次违例（stats.violations 与 last_violation）：
+ * 模型按“驱动写进来的寄存器值”执行，不看驱动的意图：寄存器序列与原厂 ZX279131 内核的 NAND 路径（nand_get_feature / nand_page_load，见 zx279_sfc.h）一致才算过。它同时是一台契约检查器，驱动给出下面任何一种就记一次违例（stats.violations 与 last_violation）：
  *   - 写 CTRL 时丢了别的位（原厂是读改写，初值里有别的位）；
  *   - 命令的地址字节数、dummy、数据方向与线数与数据手册的命令表对不上；
  *   - 写命令前没有 WREN（06h）；
  *   - TX FIFO 溢出、RX FIFO 读空。
  * 芯片行为按数据手册（HY SPI 2G Version 2.7）的保守解读：编程只能把位从 1 写成 0；84h/34h（Program Load Random Data）只在内部数据搬移（页读 13h 之后、编程执行 10h 之前）里有效，其它场合被忽略（手册第 8 页命令表注 1）；02h/32h 会先把缓存复位成 0xff。
  */
-#ifndef __ZTE_SFC_MODEL_H
-#define __ZTE_SFC_MODEL_H
+#ifndef __ZX279_SFC_MODEL_H
+#define __ZX279_SFC_MODEL_H
 
 #include <linux/types.h>
 
@@ -58,4 +58,4 @@ u32 zx_sfc_model_get_ctrl(const struct zx_sfc_model *m);
 /* 观测：读某块某页（数据区 + 备用区共 2176 字节）里 offset 起的 len 字节；块没动过按初值给 */
 void zx_sfc_model_peek(struct zx_sfc_model *m, u32 block, u32 page, u32 offset, u32 len, u8 *out);
 
-#endif /* __ZTE_SFC_MODEL_H */
+#endif /* __ZX279_SFC_MODEL_H */

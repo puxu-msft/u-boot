@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * 中兴 ZXHN F7610M（ZX279131）板级：U-Boot 作为 payload 时的板级入口。
+ * 中兴 ZXHN F7610M（中兴微 ZX279131）板级：U-Boot 作为 payload 时的板级入口。
  * 内存加载通道的约定与验收见 devices/openwrt/zte-f7610m/tools/u-boot/README.md。
  */
 

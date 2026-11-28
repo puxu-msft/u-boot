@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: GPL-2.0
 
-obj-y	+= zx279131.o
+obj-y	+= f7610m.o

@@ -1412,13 +1412,13 @@ config ARCH_ZYNQMP
 	imply DM_USB_GADGET
 	imply ZYNQMP_GPIO_MODEPIN if DM_GPIO && USB
 
-config ARCH_ZTE
-	bool "ZTE ZX2791xx SoCs"
+config ARCH_ZX279
+	bool "Sanechips (ZTE Microelectronics) ZX279 SoCs"
 	select ARM64
 	select DM
 	select OF_CONTROL
 	help
-	  Support for the ZTE ZX2791xx SoCs (ZX279131 and the same family), used in the carrier-customised ONT/PON home gateways.
+	  Support for the Sanechips ZX279 series of SoCs (ZX279131 and others of the series), used in the carrier-customised ONT/PON home gateways.
 
 config ARCH_TEGRA
 	bool "NVIDIA Tegra"
@@ -2421,7 +2421,7 @@ source "arch/arm/mach-versal-net/Kconfig"
 
 source "arch/arm/mach-zynqmp-r5/Kconfig"
 
-source "arch/arm/mach-zte/Kconfig"
+source "arch/arm/mach-zx279/Kconfig"
 
 source "arch/arm/cpu/armv7/Kconfig"
 

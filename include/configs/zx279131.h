@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * 中兴微 ZX279131（ZXHN F7610M）的板级配置：DRAM 窗口与初始 RAM。初始栈与 gd 不用固定地址：INIT_SP_RELATIVE 把它们放在映像自己的 BSS 之后（映像头的 image_size 已把这块算进去），所以 U-Boot 能载到 4 KiB 对齐、且不压住自己重定位去处与原厂在用内存的地址上运行，见 devices/openwrt/zte-f7610m/tools/u-boot/README.md 的内存加载通道。
+ * 中兴微 ZX279131 的 SoC 级配置（SYS_CONFIG_NAME，用这颗 SoC 的板子共用；第一块是中兴 ZXHN F7610M）：DRAM 窗口与初始 RAM。初始栈与 gd 不用固定地址：INIT_SP_RELATIVE 把它们放在映像自己的 BSS 之后（映像头的 image_size 已把这块算进去），所以 U-Boot 能载到 4 KiB 对齐、且不压住自己重定位去处与原厂在用内存的地址上运行，见 devices/openwrt/zte-f7610m/tools/u-boot/README.md 的内存加载通道。
  */
 
 #ifndef __ZX279131_H
