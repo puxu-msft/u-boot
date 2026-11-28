@@ -427,6 +427,9 @@ int net_loop(enum proto_t protocol)
 	net_dev_exists = 0;
 	net_try_count = 1;
 	debug_cond(DEBUG_INT_STATE, "--- net_loop Entry\n");
+	/* ARP 重发间隔（env arptimeout）不合法就不开始：配置错了重试也不会好 */
+	if (arp_timeout_from_env())
+		return -EINVAL;
 
 #ifdef CONFIG_PHY_NCSI
 	if (phy_interface_is_ncsi() && protocol != NCSI && !ncsi_active()) {
