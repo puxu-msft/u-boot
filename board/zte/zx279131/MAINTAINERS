@@ -1,0 +1,13 @@
+ZTE ZX279131 (ZXHN F7610M)
+M:	xp <a.xp@live.com>
+S:	Maintained
+F:	arch/arm/mach-zte/
+F:	board/zte/zx279131/
+F:	configs/zx279131_f7610m_defconfig
+F:	configs/zx279131_f7610m_qemu_defconfig
+F:	arch/arm/dts/zx279131-f7610m.dts
+F:	arch/arm/dts/zx279131-f7610m-qemu.dts
+F:	drivers/serial/serial_zte_pl011.[ch]
+F:	drivers/spi/zte_sfc.[ch]
+F:	drivers/watchdog/zte_lsp1_wdt.c
+F:	drivers/mtd/nand/spi/heyangtek.c

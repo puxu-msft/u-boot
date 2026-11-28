@@ -1412,6 +1412,15 @@ config ARCH_ZYNQMP
 	imply DM_USB_GADGET
 	imply ZYNQMP_GPIO_MODEPIN if DM_GPIO && USB
 
+config ARCH_ZTE
+	bool "ZTE ZX2791xx SoCs"
+	select ARM64
+	select DM
+	select OF_CONTROL
+	help
+	  Support for the ZTE ZX2791xx SoCs (ZX279131 and the same family),
+	  used in the carrier-customised ONT/PON home gateways.
+
 config ARCH_TEGRA
 	bool "NVIDIA Tegra"
 	select GPIO_EXTRA_HEADER
@@ -2412,6 +2421,8 @@ source "arch/arm/mach-versal2/Kconfig"
 source "arch/arm/mach-versal-net/Kconfig"
 
 source "arch/arm/mach-zynqmp-r5/Kconfig"
+
+source "arch/arm/mach-zte/Kconfig"
 
 source "arch/arm/cpu/armv7/Kconfig"
 
