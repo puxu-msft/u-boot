@@ -6,8 +6,7 @@
  *   reg              寄存器基址（原厂 DT：0x10d0d000）
  *   clock-frequency  UART 输入时钟，用来算波特率除数；skip-init 时不用
  *   clocks           可选，给了就用 clk 框架取频率（优先于 clock-frequency）
- *   skip-init        不动串口配置（波特率、使能位都保持上一级设好的）：内存加载验收时 U-Boot 是被原厂 Linux 交接进来的，
- *                    串口已是 115200 8N1，原厂 DT 又没有给出这颗 UART 的输入时钟，保持原样最稳
+ *   skip-init        不动串口配置（波特率、使能位都保持上一级设好的）：内存加载验收时 U-Boot 是被原厂 Linux 交接进来的，串口已是 115200 8N1，原厂 DT 又没有给出这颗 UART 的输入时钟，保持原样最稳
  */
 
 #include <asm/global_data.h>

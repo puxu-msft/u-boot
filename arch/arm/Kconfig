@@ -1418,8 +1418,7 @@ config ARCH_ZTE
 	select DM
 	select OF_CONTROL
 	help
-	  Support for the ZTE ZX2791xx SoCs (ZX279131 and the same family),
-	  used in the carrier-customised ONT/PON home gateways.
+	  Support for the ZTE ZX2791xx SoCs (ZX279131 and the same family), used in the carrier-customised ONT/PON home gateways.
 
 config ARCH_TEGRA
 	bool "NVIDIA Tegra"

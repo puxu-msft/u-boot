@@ -2,28 +2,20 @@
 /*
  * HeYangTek（合阳半导体，南京扬贺扬）SPI NAND，厂商 ID 0xc9。
  *
- * HYF1GQ4UDACAE 取自主线 Linux 的 drivers/mtd/nand/spi/heyangtek.c（v7.3.6，作者 Andrey Zolotarev / Aleksei Sviridkin，
- * 基于 Keenetic kernel-49），照 U-Boot 的写法（.rfree、__UBOOT__ 头文件）移植，内容不改。
+ * HYF1GQ4UDACAE 取自主线 Linux 的 drivers/mtd/nand/spi/heyangtek.c（v7.3.6，作者 Andrey Zolotarev / Aleksei Sviridkin，基于 Keenetic kernel-49），照 U-Boot 的写法（.rfree、__UBOOT__ 头文件）移植，内容不改。
  *
- * HYF2GQ4UAACAE（MID 0xc9、DID 0x52，中兴 F7610M 的板载 NAND，256 MiB）是本仓依据数据手册新加的表项，
- * 手册：HY SPI 2G Version 2.7（devices/openwrt/zte-f7610m/reference/hyf2gq4-datasheet/，LCSC C7426875）。取值依据：
+ * HYF2GQ4UAACAE（MID 0xc9、DID 0x52，中兴 F7610M 的板载 NAND，256 MiB）是本仓依据数据手册新加的表项，手册：HY SPI 2G Version 2.7（devices/openwrt/zte-f7610m/reference/hyf2gq4-datasheet/，LCSC C7426875）。取值依据：
  *   - 页 2048 B + 备用 128 B、64 页/块、2048 块（手册 p.5 Array Organization；p.6 列地址 0~2175）；
  *   - 坏块最多 40 个（Valid Block Number 最少 2008、最多 2048，手册 p.34）；
- *   - 片上 ECC 14 bit/512 B（手册 p.2 Features、p.33 ECC Protection 表：页 2048 B、备用 128 B、ECC 能力 14 bit，
- *     每 512 B 一个扇区，共 4 扇区，每扇区 meta 数据 8 B、ECC 数据 24 B，meta 的第 1~4 字节不受 ECC 保护）；
+ *   - 片上 ECC 14 bit/512 B（手册 p.2 Features、p.33 ECC Protection 表：页 2048 B、备用 128 B、ECC 能力 14 bit，每 512 B 一个扇区，共 4 扇区，每扇区 meta 数据 8 B、ECC 数据 24 B，meta 的第 1~4 字节不受 ECC 保护）；
  *   - 读 ID：9Fh 加一个地址字节 00h，返回 MID、DID（手册 p.12）→ SPINAND_READID_METHOD_OPCODE_ADDR；
- *   - 读缓存 03h/0Bh（x1）、3Bh（x2）、6Bh（x4）、BBh（双线 IO）、EBh（四线 IO），写缓存 02h/32h，
- *     四线需要特性寄存器 B0h 的 QE 位（手册 p.9、p.11）→ SPINAND_HAS_QE_BIT；
+ *   - 读缓存 03h/0Bh（x1）、3Bh（x2）、6Bh（x4）、BBh（双线 IO）、EBh（四线 IO），写缓存 02h/32h，四线需要特性寄存器 B0h 的 QE 位（手册 p.9、p.11）→ SPINAND_HAS_QE_BIT；
  *   - 坏块标记：每块第一页备用区第一个“字”，为 0 即坏块（手册 p.34）。
  *
  * 与别处资料的出入（取舍与依据，未决项在 README 的“缺口与路线图”）：
- *   - 原厂 Linux 4.1.25 的 NAND 层报 OOB 64 B、“ECC capbility is 8 bits”、ecc strength 14（captures/20261127-bootrom-probe/dmesg.txt
- *     第 195–202 行）；MediaTek 的 U-Boot 表（package/boot/uboot-mediatek）把 0xc9/0x52 记成 2K+128；Airoha ECNT 的 TF-A 表
- *     取 2K+128、ECC 8 bit/512 B。本表取数据手册：备用区 128 B、ECC 14 bit/512 B（与原厂内核打印的 strength 14 一致）。
- *   - 原厂内核只暴露 64 B OOB、没有 ECC 校验字节，与手册的 128 B 布局不能直接对上：这里的备用区布局按手册表 p.33
- *     （每 32 B 一个扇区段：meta 8 B + ECC 24 B），没有在真机上读回核对，是首要验证项（先用 ECC_EN=0 读一页的完整 128 B 与带 ECC 的读取比对）。
- *   - 读取数据区靠片上 ECC（上电后 ECC_EN 缺省为 1），备用区布局只影响 OOB 的使用方（JFFS2 cleanmarker、nand read.oob），
- *     不影响 UBI 与按页读写主数据区。
+ *   - 原厂 Linux 4.1.25 的 NAND 层报 OOB 64 B、“ECC capbility is 8 bits”、ecc strength 14（captures/20261127-bootrom-probe/dmesg.txt 第 195–202 行）；MediaTek 的 U-Boot 表（package/boot/uboot-mediatek）把 0xc9/0x52 记成 2K+128；Airoha ECNT 的 TF-A 表取 2K+128、ECC 8 bit/512 B。本表取数据手册：备用区 128 B、ECC 14 bit/512 B（与原厂内核打印的 strength 14 一致）。
+ *   - 原厂内核只暴露 64 B OOB、没有 ECC 校验字节，与手册的 128 B 布局不能直接对上：这里的备用区布局按手册表 p.33（每 32 B 一个扇区段：meta 8 B + ECC 24 B），没有在真机上读回核对，是首要验证项（先用 ECC_EN=0 读一页的完整 128 B 与带 ECC 的读取比对）。
+ *   - 读取数据区靠片上 ECC（上电后 ECC_EN 缺省为 1），备用区布局只影响 OOB 的使用方（JFFS2 cleanmarker、nand read.oob），不影响 UBI 与按页读写主数据区。
  */
 
 #ifndef __UBOOT__

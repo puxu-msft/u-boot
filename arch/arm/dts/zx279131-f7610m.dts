@@ -2,13 +2,9 @@
 /*
  * 中兴 ZXHN F7610M（中兴微 ZX279131）的 U-Boot 控制设备树。
  *
- * 板级事实取自原厂设备树的反编译件（devices/openwrt/zte-f7610m/build/vendor-kernel/fdt-131G.dts，来自原厂 FIT 里的 fdt@131G）：
- *   serial@10d0d000（第 239–246 行）、spifc@0x10d0f000（第 287–293 行）、wdt@14f09000 与 wdt@14f0a000（第 190–204 行）、
- *   psci（第 104–112 行）、memory@80000000（第 129–132 行）。逐项核对状态见 devices/openwrt/zte-f7610m/tools/u-boot/README.md。
+ * 板级事实取自原厂设备树的反编译件（devices/openwrt/zte-f7610m/build/vendor-kernel/fdt-131G.dts，来自原厂 FIT 里的 fdt@131G）：serial@10d0d000（第 239–246 行）、spifc@0x10d0f000（第 287–293 行）、wdt@14f09000 与 wdt@14f0a000（第 190–204 行）、psci（第 104–112 行）、memory@80000000（第 129–132 行）。逐项核对状态见 devices/openwrt/zte-f7610m/tools/u-boot/README.md。
  *
- * 内存只给到 0x9d000000：原厂内核运行期把 [0x9d000000, 0xa0000000) 留给 NP/PON/加密引擎的缓冲与原厂 U-Boot 的常驻段
- * （bbx [0x9d000000, 0x9d0f4000)、reserve [0x9d200000, 0xa0000000)，dmesg 第 11–13 行），U-Boot 不碰；
- * 上限的确切值要等上机读运行期内存图后定（devices/openwrt/zte-f7610m/docs/04-KEXEC-HANDOFF.md §8 第 2 条）。
+ * 内存只给到 0x9d000000：原厂内核运行期把 [0x9d000000, 0xa0000000) 留给 NP/PON/加密引擎的缓冲与原厂 U-Boot 的常驻段（bbx [0x9d000000, 0x9d0f4000)、reserve [0x9d200000, 0xa0000000)，dmesg 第 11–13 行），U-Boot 不碰；上限的确切值要等上机读运行期内存图后定（devices/openwrt/zte-f7610m/docs/04-KEXEC-HANDOFF.md §8 第 2 条）。
  */
 
 /dts-v1/;
