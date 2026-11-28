@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * ZX279131（ZXHN F7610M）SPI NAND 的刷写红线（drivers/spi/zte_sfc.h 的“刷写红线门”读这三个属性），真机 DTS 与 QEMU 变体共用这一份。
+ *
+ * 前 1 MiB 是本机唯一启动入口：bootrom（一级引导，块 0）与它验签的原厂 U-Boot（块 1–7），写坏只能靠编程器救回。区间按 /proc/mtd 的分区（device.yaml 的 boot.mtd）；缺省环境的 mtdparts 里 ro 的两个分区（board/zte/zx279131/zx279131.env）与这里是同一块区域，门禁（tools/u-boot/check_image.py）核对两者一致。
+ * zte,redline-geometry 是 HYF2GQ4UAACAE 的页大小 2048 B 与每块 64 页，用来把 SPI NAND 的行地址换成字节偏移与块号。
+ */
+			zte,redline-geometry = <2048 64>;
+			zte,redline-ranges = <0x00000 0x20000>, <0x20000 0xe0000>;
+			zte,redline-names = "bootrom", "u-boot";

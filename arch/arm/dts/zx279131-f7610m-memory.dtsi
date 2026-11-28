@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * ZX279131（ZXHN F7610M）的内存事实，真机 DTS 与 QEMU 变体共用这一份（单一真源，门禁从 DTB 里读、不再各处抄数）。
+ *
+ * reg：只给到 0x9d000000。原厂内核运行期把 [0x9d000000, 0xa0000000) 留给 NP/PON/加密引擎的缓冲与原厂 U-Boot 的常驻段（bbx [0x9d000000, 0x9d0f4000)、reserve [0x9d200000, 0xa0000000)，dmesg 第 11–13 行），U-Boot 不碰；上限的确切值要等上机读运行期内存图后定（devices/openwrt/zte-f7610m/docs/04-KEXEC-HANDOFF.md §8 第 2 条）。
+ *
+ * zte,relocation-limit：U-Boot 重定位自己的顶（board_get_usable_ram_top()，见 arch/arm/mach-zte/zx279131/init.c）。缺省的重定位顶是 DRAM 的上沿，那里正是原厂 Linux 先分配大缓冲的地方（swiotlb 在 0x9cec9000–0x9cf09000，USB/PCIe 的 DMA 缓冲也从高地址往下分配）；交接只停了网口，USB 与 PCIe 的总线主控还可能 DMA，U-Boot 的 malloc 区压在上面会被设备随机踩坏，所以压到 0x90000000 以下。这个值是暂定的，上机读 /proc/iomem 与各缓冲的位置后定稿；载入区的避让窗口 [limit - 32 MiB, memory 上沿) 随它变，门禁（tools/u-boot/check_payload_qemu.py 的放置策略）从 DTB 里读这两个数。
+ */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x1d000000>;
+		zte,relocation-limit = /bits/ 64 <0x90000000>;
+	};

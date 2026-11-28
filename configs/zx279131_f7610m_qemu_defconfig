@@ -1,5 +1,4 @@
-# zx279131_f7610m_defconfig 的 QEMU（-M virt -cpu cortex-a53 -m 2048）变体：只在主机上模拟“U-Boot 作为 payload”的引导逻辑
-# （映像头入口、位置无关重定位、DT 报内存、控制台），不含任何真机外设驱动。入口与载入约定同 zx279131_f7610m_defconfig。
+# zx279131_f7610m_defconfig 的 QEMU（-M virt -cpu cortex-a53 -m 2048）变体：只在主机上模拟“U-Boot 作为 payload”的引导逻辑（映像头入口、位置无关重定位、DT 报内存、控制台），外加 SPI Flash 控制器的软件模型（ZTE_SFC_MODEL：内存里的寄存器组与一颗 HYF2GQ4UAACAE 型 SPI NAND），让 spi-nand 核心、mtd 命令与刷写红线门在 QEMU 里整条链路真跑；不含真机外设的真实寄存器。入口与载入约定同 zx279131_f7610m_defconfig。
 CONFIG_ARM=y
 CONFIG_ARCH_ZTE=y
 CONFIG_TEXT_BASE=0x88080000
@@ -11,15 +10,24 @@ CONFIG_DEFAULT_DEVICE_TREE="zx279131-f7610m-qemu"
 CONFIG_SYS_LOAD_ADDR=0x84000000
 CONFIG_BUILD_TARGET="u-boot.bin"
 CONFIG_FIT=y
-CONFIG_BOOTDELAY=0
+CONFIG_BOOTDELAY=10
 CONFIG_SYS_PBSIZE=1049
 CONFIG_SYS_CONSOLE_IS_IN_ENV=y
 CONFIG_HUSH_PARSER=y
 CONFIG_SYS_PROMPT="ZX279131-qemu# "
 CONFIG_SYS_MAXARGS=16
+CONFIG_CMD_MTD=y
+CONFIG_CMD_MTDPARTS=y
 CONFIG_CMD_LOG=y
 CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG=y
 CONFIG_NO_NET=y
 # CONFIG_MMC is not set
+CONFIG_MTD=y
+CONFIG_DM_MTD=y
+CONFIG_MTD_SPI_NAND=y
 CONFIG_DM_SERIAL=y
 CONFIG_PL01X_SERIAL=y
+CONFIG_SPI=y
+CONFIG_DM_SPI=y
+CONFIG_ZTE_SFC=y
+CONFIG_ZTE_SFC_MODEL=y

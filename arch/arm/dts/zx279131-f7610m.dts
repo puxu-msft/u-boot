@@ -4,7 +4,7 @@
  *
  * 板级事实取自原厂设备树的反编译件（devices/openwrt/zte-f7610m/build/vendor-kernel/fdt-131G.dts，来自原厂 FIT 里的 fdt@131G）：serial@10d0d000（第 239–246 行）、spifc@0x10d0f000（第 287–293 行）、wdt@14f09000 与 wdt@14f0a000（第 190–204 行）、psci（第 104–112 行）、memory@80000000（第 129–132 行）。逐项核对状态见 devices/openwrt/zte-f7610m/tools/u-boot/README.md。
  *
- * 内存只给到 0x9d000000：原厂内核运行期把 [0x9d000000, 0xa0000000) 留给 NP/PON/加密引擎的缓冲与原厂 U-Boot 的常驻段（bbx [0x9d000000, 0x9d0f4000)、reserve [0x9d200000, 0xa0000000)，dmesg 第 11–13 行），U-Boot 不碰；上限的确切值要等上机读运行期内存图后定（devices/openwrt/zte-f7610m/docs/04-KEXEC-HANDOFF.md §8 第 2 条）。
+ * 内存与重定位上限见 zx279131-f7610m-memory.dtsi，SPI NAND 的刷写红线见 zx279131-f7610m-redline.dtsi（都与 QEMU 变体共用）。
  */
 
 /dts-v1/;
@@ -25,10 +25,7 @@
 		bootph-all;
 	};
 
-	memory@80000000 {
-		device_type = "memory";
-		reg = <0x0 0x80000000 0x0 0x1d000000>;
-	};
+#include "zx279131-f7610m-memory.dtsi"
 
 	/* 原厂 DT 的 psci 节点：整机复位 SYSTEM_RESET 0x84000009 走 smc */
 	psci {
@@ -46,10 +43,7 @@
 		uart0: serial@10d0d000 {
 			compatible = "zte,zx279131-uart", "zte,pl011-uart";
 			reg = <0x0 0x10d0d000 0x0 0x1000>;
-			/*
-			 * 内存加载验收时串口是被原厂 Linux 交接过来的，已是 115200 8N1：保持原样，不去猜输入时钟。
-			 * 独立启动要自己配波特率时去掉 skip-init，并核对 clock-frequency（25 MHz 取自同族 133 的 DT，131 没有核对）。
-			 */
+			/* 内存加载验收时串口是被原厂 Linux 交接过来的，已是 115200 8N1：保持原样，不去猜输入时钟；独立启动要自己配波特率时去掉 skip-init，并核对 clock-frequency（25 MHz 取自同族 133 的 DT，131 没有核对） */
 			skip-init;
 			clock-frequency = <25000000>;
 			bootph-all;
@@ -61,34 +55,30 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			/*
-			 * 板载 SPI NAND（HYF2GQ4UAACAE，256 MiB）。先只走单线：没写 spi-rx-bus-width / spi-tx-bus-width，
-			 * 双线、四线的编码已与原厂内核核对（FORMAT 低 3 位 0/4/5），但没有在真机上读过，验证后再加
-			 * spi-rx-bus-width = <4>; spi-tx-bus-width = <4>;
-			 */
+#include "zx279131-f7610m-redline.dtsi"
+
+			/* 板载 SPI NAND（HYF2GQ4UAACAE，256 MiB）。先只走单线：没写 spi-rx-bus-width / spi-tx-bus-width，双线、四线的编码已与原厂内核核对（FORMAT 低 3 位 0/4/5），但没有在真机上读过，验证后再加 spi-rx-bus-width = <4>; spi-tx-bus-width = <4>; */
 			flash@0 {
 				compatible = "spi-nand";
 				reg = <0>;
+				/* 只是登记值：本版 SFC 驱动不改时钟（set_speed 空操作），实际频率是原厂启动链配好的 */
 				spi-max-frequency = <40000000>;
 			};
 		};
 
-		/*
-		 * 两颗 LSP1 看门狗：原厂系统交接前都在跑（16 秒），U-Boot 接手后各自 60 秒（计数上限 0xffff 即 64 秒）并周期喂狗。
-		 * clock-frequency 是计数速率 1024 Hz（原厂内核打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”）。
-		 */
+		/* 两颗 LSP1 看门狗：原厂系统交接前都在跑（16 秒），U-Boot 接手后沿用 16 秒并周期喂狗；clock-frequency 是计数速率 1024 Hz（原厂内核打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”） */
 		wdt0: watchdog@14f09000 {
 			compatible = "zte,lsp1-watchdog";
 			reg = <0x0 0x14f09000 0x0 0x1000>;
 			clock-frequency = <1024>;
-			timeout-sec = <60>;
+			timeout-sec = <16>;
 		};
 
 		wdt1: watchdog@14f0a000 {
 			compatible = "zte,lsp1-watchdog";
 			reg = <0x0 0x14f0a000 0x0 0x1000>;
 			clock-frequency = <1024>;
-			timeout-sec = <60>;
+			timeout-sec = <16>;
 		};
 	};
 };
