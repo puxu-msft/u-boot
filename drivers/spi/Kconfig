@@ -717,4 +717,16 @@ config SYNQUACER_SPI
 	  be used to access the SPI interface and SPI NOR flash on platforms
 	  embedding this HS-SPI IP core.
 
+config ZTE_SFC
+	bool "ZTE ZX2791xx SPI flash controller (SFC) driver"
+	depends on ARCH_ZTE
+	select SPI_MEM
+	help
+	  Enable the SPI-MEM driver for the SPI flash controller of the ZTE
+	  ZX2791xx SoCs (named spifc in the vendor device tree). It drives the
+	  64-byte FIFO in PIO mode with single, dual and quad data lanes and
+	  is used to reach the SPI NAND on these SoCs. The clocks, resets and
+	  chip-select route are expected to be configured by the earlier boot
+	  stage.
+
 endif # menu "SPI Support"
