@@ -471,12 +471,12 @@ config WDT_TEGRA
 	help
 	  Enable support for the watchdog timer found in Tegra SoCs.
 
-config WDT_ZTE_LSP1
-	bool "ZTE ZX2791xx LSP1 watchdog timer support"
-	depends on WDT && ARCH_ZTE
+config WDT_ZX279_LSP1
+	bool "Sanechips ZX279 LSP1 watchdog timer support"
+	depends on WDT && ARCH_ZX279
 	imply WATCHDOG
 	help
-	  Enable support for the watchdog timers in the LSP1 block of the ZTE ZX2791xx SoCs (compatible "zte,lsp1-watchdog" in the vendor device tree). The vendor system arms both timers before it hands over to us, so the driver has to keep feeding them.
+	  Enable support for the watchdog timers in the LSP1 block of the Sanechips ZX279 series of SoCs (compatible "zte,zx279131-watchdog"; the vendor device tree names it "zte,lsp1-watchdog"). The vendor system arms both timers before it hands over to us, so the driver has to keep feeding them.
 
 config WDT_ARM_SMC
 	bool "ARM SMC watchdog timer support"

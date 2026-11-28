@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * 中兴微 SFC 寄存器组加 HYF2GQ4UAACAE 型 SPI NAND 的软件模型：只用于测试（说明与契约见 zte_sfc_model.h），绝不能进真机的配置。
+ * 中兴微 SFC 寄存器组加 HYF2GQ4UAACAE 型 SPI NAND 的软件模型：只用于测试（说明与契约见 zx279_sfc_model.h），绝不能进真机的配置。
  */
 
 #include <errno.h>
@@ -12,10 +12,10 @@
 #else
 #include <stdlib.h>
 #endif
-#include "zte_sfc_model.h"
+#include "zx279_sfc_model.h"
 
 /*
- * 模型自己的寄存器偏移与位域：直接取自原厂 131 内核的反汇编（函数地址见 zte_sfc.h 各处的注释：spifc_start、spifc_config_cmd、nand_get_feature、nand_page_load、spifc_read_fifo、spifc_write_fifo），不引用 zte_sfc.h 的宏——驱动与模型共用同一个宏的话，两边一起写错就互相抵消、测试看不出来；用各写各的字面值，执行器的常量写错了模型这头就对不上。
+ * 模型自己的寄存器偏移与位域：直接取自原厂 ZX279131 内核的反汇编（函数地址见 zx279_sfc.h 各处的注释：spifc_start、spifc_config_cmd、nand_get_feature、nand_page_load、spifc_read_fifo、spifc_write_fifo），不引用 zx279_sfc.h 的宏——驱动与模型共用同一个宏的话，两边一起写错就互相抵消、测试看不出来；用各写各的字面值，执行器的常量写错了模型这头就对不上。
  */
 #define V_CTRL			0x04
 #define V_TRIGGER		0x08
@@ -33,7 +33,7 @@
 #define V_CTRL_START		0x00000001U	/* spifc_start：读改写或上 1 */
 #define V_STATUS_DONE		0x00000001U	/* 各处 tbz #0 自旋 */
 #define V_STATUS_ERROR_BIT1	0x00000002U	/* nand_get_feature/nand_page_load 的 tbnz #1 */
-#define V_STATUS_ERRORS		0x00000036U	/* 同族 133 的出错位组，bit1 已在原厂核对 */
+#define V_STATUS_ERRORS		0x00000036U	/* 同族 ZX279133 的出错位组，bit1 已在原厂核对 */
 #define V_CFG_CLEAR_FIFO	0x0001c440U	/* 读改写或上 0xc440 | 1<<16 */
 #define V_MODE_DATA_OUT		0x01U		/* spifc_config_cmd：w0<<1 是读、w5 是写，位 0 写数据 */
 #define V_MODE_DATA_IN		0x02U
@@ -41,7 +41,7 @@
 #define V_MODE_ADDRESS		0x10U
 #define V_FORMAT_ADDR_LEN_SHIFT	5		/* 地址字节数 - 1 */
 #define V_FORMAT_DUMMY_SHIFT	12		/* dummy 整字节数 */
-#define V_FORMAT_ADDR_MULTI	0x10U		/* 地址走多线（取自 133，原厂路径没有覆盖） */
+#define V_FORMAT_ADDR_MULTI	0x10U		/* 地址走多线（取自 ZX279133，原厂路径没有覆盖） */
 
 #define TOTAL		ZX_SFC_MODEL_PAGE_TOTAL
 #define PPB		ZX_SFC_MODEL_PAGES_PER_BLOCK

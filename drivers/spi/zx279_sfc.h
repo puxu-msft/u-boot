@@ -1,24 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * 中兴微 ZX2791xx 的 SPI Flash 控制器（SFC，原厂 DT 写作 spifc）：寄存器图、“SPI 存储操作 → 寄存器值”的编码、刷写红线门，以及按原厂序列写成的操作执行器。
+ * 中兴微 ZX279 系列的 SPI Flash 控制器（SFC，原厂 DT 写作 spifc）：寄存器图、“SPI 存储操作 → 寄存器值”的编码、刷写红线门，以及按原厂序列写成的操作执行器。
  *
- * 全部是纯 C（只依赖 <linux/types.h>、<errno.h>、<string.h>）：驱动（zte_sfc.c）、QEMU 变体里的软件模型（zte_sfc_model.c）与主机侧自测（devices/openwrt/zte-f7610m/tools/u-boot/selftest/）共用同一份，不在自测里另抄一遍。寄存器读写、延时与“红线放行开关”经 struct zx_sfc_io 注入。
+ * 全部是纯 C（只依赖 <linux/types.h>、<errno.h>、<string.h>）：驱动（zx279_sfc.c）、QEMU 变体里的软件模型（zx279_sfc_model.c）与主机侧自测（devices/openwrt/zte-f7610m/tools/u-boot/selftest/）共用同一份，不在自测里另抄一遍。寄存器读写、延时与“红线放行开关”经 struct zx_sfc_io 注入。
  *
  * 寄存器偏移、位域与操作序列的出处与核对状态（ZX279131）：
- *   (1) 原厂 DT：fdt-131G.dts 的 spifc@0x10d0f000，reg = 0x10d0f000 + 0x40000，compatible "zte,ZX279131-spifc"；
+ *   (1) 原厂 DT：fdt-131G.dts 的 spifc@0x10d0f000，reg = 0x10d0f000 + 0x40000，compatible "zte,ZX279131-spifc"（本仓的设备树写作 "zte,zx279131-sfc"）；
  *   (2) 原厂 4.1.25 内核的 spifc_* / nand_* 反汇编（build/vendor-kernel/vmlinux.elf，函数地址见各处注释）；
- *   (3) 同族 ZX279133 的 SFC 驱动（coolsnowwolf-lede target/linux/zte/patches-7.3/180-spi-zx279133-sfc.patch，其作者自述“从原厂 ELF 还原”）。
- * 标“已核对”的，是 131 原厂内核的反汇编里亲眼看到的读写（写出函数地址）；只有 133 驱动给出而 131 原厂内核没有覆盖到的，标“未核对（取自 133）”；本驱动没有用到的字段，标“未用”。
+ *   (3) 同族 ZX279133 的 SFC 驱动（coolsnowwolf-lede 的 OpenWrt target zte（中兴微 ZX279133）里的 target/linux/zte/patches-7.3/180-spi-zx279133-sfc.patch，其作者自述“从原厂 ELF 还原”）。
+ * 标“已核对”的，是 ZX279131 原厂内核的反汇编里亲眼看到的读写（写出函数地址）；只有 ZX279133 驱动给出而 ZX279131 原厂内核没有覆盖到的，标“未核对（取自 ZX279133）”；本驱动没有用到的字段，标“未用”。
  */
-#ifndef __ZTE_SFC_H
-#define __ZTE_SFC_H
+#ifndef __ZX279_SFC_H
+#define __ZX279_SFC_H
 
 #include <errno.h>
 #include <string.h>
 #include <linux/types.h>
 
 /* ---- 寄存器偏移 ---- */
-#define ZX_SFC_CTRL		0x04	/* bit0 START，读改写置位（已核对：spifc_start 0xffffffc000373310 是 ldr/orr #1/str，其它位保持）；“START 置位后自行落下”取自 133，原厂内核没有读它的路径，未核对，本驱动不依赖 */
+#define ZX_SFC_CTRL		0x04	/* bit0 START，读改写置位（已核对：spifc_start 0xffffffc000373310 是 ldr/orr #1/str，其它位保持）；“START 置位后自行落下”取自 ZX279133，原厂内核没有读它的路径，未核对，本驱动不依赖 */
 #define ZX_SFC_TRIGGER		0x08	/* bit0 使能；bit1 含义未定（已核对的只是动作：spifc_enable 0xffffffc0003732f0 与 nand_get_feature/nand_page_load 开头都是“bit1 没置位就置 bit0，且不清它”） */
 #define ZX_SFC_CFG		0x0c	/* 0x1c440 清 FIFO 位组（已核对：nand_get_feature 0xffffffc0003738f8、nand_page_load 0xffffffc000375658 都是读改写或上 0xc440 | 1<<16） */
 #define ZX_SFC_MODE		0x10	/* 见 ZX_SFC_MODE_*（已核对：spifc_config_cmd 0xffffffc000373640 末段按字段组装） */
@@ -26,10 +26,10 @@
 #define ZX_SFC_LENGTH		0x18	/* 数据字节数 - 1（已核对：spifc_config_cmd 写 len-1，len 为 0 时写 0） */
 #define ZX_SFC_ADDRESS		0x1c	/* 地址值（已核对：spifc_config_cmd） */
 #define ZX_SFC_COMMAND		0x20	/* 操作码（已核对：spifc_config_cmd） */
-#define ZX_SFC_IRQ_ENABLE	0x28	/* 未用：原厂内核走过的路径没有写它，本驱动轮询、不碰（133 驱动写 0x37 / 0） */
-#define ZX_SFC_STATUS		0x2c	/* bit0 命令完成（已核对：原厂各处 tbz #0 自旋，如 nand_page_load 0xffffffc0003756f8）、bit1 出错（已核对：nand_get_feature 0xffffffc000373918 / nand_page_load 0xffffffc000375678 的 tbnz #1 走出错信息）；bit2/4/5 也算出错取 133 的 0x36，未核对（取自 133） */
-#define ZX_SFC_IRQ_STATUS	0x30	/* 写 0x3f 清（已核对：nand_get_feature 0xffffffc000373920、nand_page_load 0xffffffc000375688；133 写 0xff，取原厂的 0x3f） */
-#define ZX_SFC_FIFO_STATUS	0x34	/* RX 有数据 = [12:8] 非零、TX 有空位 = [20:16] 非零（已核对：spifc_read_fifo 0xffffffc0003733f0 的 tst #0x1f00、spifc_write_fifo 0xffffffc000373590 的 tst #0x1f0000，原厂只用“非零”这一个判据）；两个字段按“字数”解读取自 133，未核对，本驱动不依赖 */
+#define ZX_SFC_IRQ_ENABLE	0x28	/* 未用：原厂内核走过的路径没有写它，本驱动轮询、不碰（ZX279133 驱动写 0x37 / 0） */
+#define ZX_SFC_STATUS		0x2c	/* bit0 命令完成（已核对：原厂各处 tbz #0 自旋，如 nand_page_load 0xffffffc0003756f8）、bit1 出错（已核对：nand_get_feature 0xffffffc000373918 / nand_page_load 0xffffffc000375678 的 tbnz #1 走出错信息）；bit2/4/5 也算出错取 ZX279133 的 0x36，未核对（取自 ZX279133） */
+#define ZX_SFC_IRQ_STATUS	0x30	/* 写 0x3f 清（已核对：nand_get_feature 0xffffffc000373920、nand_page_load 0xffffffc000375688；ZX279133 写 0xff，取原厂的 0x3f） */
+#define ZX_SFC_FIFO_STATUS	0x34	/* RX 有数据 = [12:8] 非零、TX 有空位 = [20:16] 非零（已核对：spifc_read_fifo 0xffffffc0003733f0 的 tst #0x1f00、spifc_write_fifo 0xffffffc000373590 的 tst #0x1f0000，原厂只用“非零”这一个判据）；两个字段按“字数”解读取自 ZX279133，未核对，本驱动不依赖 */
 #define ZX_SFC_FIFO		0x38	/* 数据 FIFO，32 位字（已核对：原厂每判一次 FIFO_STATUS 搬一个字，读 spifc_read_fifo、写 spifc_write_fifo） */
 
 #define ZX_SFC_CTRL_START		(1U << 0)
@@ -50,10 +50,10 @@
 
 /*
  * FORMAT 位域：
- *   [2:0]   数据线数：0 = x1、4 = x2、5 = x4（已核对：spifc_config_mode 先清 0x5，再按模式 1/2 置 0x4/0x5；133 驱动同值）
- *   [4]     地址走多线（BBh/EBh 这类 IO 命令；133 驱动给出，原厂内核走过的路径没有覆盖，未核对（取自 133））
- *   [7:5]   地址字节数 - 1（已核对：spifc_config_cmd 的 w8<<5；133 驱动同）
- *   [10:8]  dummy 的零头时钟数（已核对：原厂先清 0x700；取值方式取 133 驱动，未核对（取自 133））
+ *   [2:0]   数据线数：0 = x1、4 = x2、5 = x4（已核对：spifc_config_mode 先清 0x5，再按模式 1/2 置 0x4/0x5；ZX279133 驱动同值）
+ *   [4]     地址走多线（BBh/EBh 这类 IO 命令；ZX279133 驱动给出，原厂内核走过的路径没有覆盖，未核对（取自 ZX279133））
+ *   [7:5]   地址字节数 - 1（已核对：spifc_config_cmd 的 w8<<5；ZX279133 驱动同）
+ *   [10:8]  dummy 的零头时钟数（已核对：原厂先清 0x700；取值方式取 ZX279133 驱动，未核对（取自 ZX279133））
  *   [15:12] dummy 的整字节数（已核对：原厂的 w9<<12）
  */
 #define ZX_SFC_FORMAT_DATA_X2		0x4U
@@ -134,7 +134,7 @@ static inline bool zx_sfc_op_supported(const struct zx_sfc_op *op)
 
 /*
  * 把一次 SPI 存储操作编成寄存器值：命令、模式、FORMAT、地址、长度。
- * 调用前须先过 zx_sfc_op_supported()。数据线数只按数据相位的线数编码（与 133 驱动一致），没有数据相位就不编。
+ * 调用前须先过 zx_sfc_op_supported()。数据线数只按数据相位的线数编码（与 ZX279133 驱动一致），没有数据相位就不编。
  */
 static inline void zx_sfc_encode(const struct zx_sfc_op *op, struct zx_sfc_regs *regs)
 {
@@ -178,7 +178,7 @@ static inline void zx_sfc_encode(const struct zx_sfc_op *op, struct zx_sfc_regs 
  * ---- 刷写红线门 ----
  *
  * 本机的唯一启动入口在 SPI NAND 的前 1 MiB（一级引导 bootrom 与它验签的原厂 U-Boot），写坏只能靠编程器救回，属刷写红线（AGENTS.md 的“刷写红线”）。分区上的 ro 只挡经分区对象走的写，经主设备（mtd 命令的 spi-nand0）整片擦写一样到得了，所以门放在控制器层：SPI NAND 里真正改变存储阵列的只有两种操作，块擦除 D8h 与编程执行 10h，二者的地址都是行地址（= 页号，不含列地址）；行地址落进被保护的字节区间就缺省拒绝（寄存器一个都不碰），并把将触及的块、字节范围与分区名交调用方打印；环境变量 redline_ack=yes 才放行（ENV_IS_NOWHERE，只在本次运行有效，重启即失效）。
- * 区间、页大小与每块页数来自设备树（zte,redline-*），缺一个驱动就不 probe：宁可看不到 NAND 也不开着没有门的控制器。覆盖面：主设备、分区、以后的 UBI 一律经过这里。已知边界：绕过 SPI-MEM 直接写本控制器寄存器（mw/mm 命令）或刻意构造非常规操作的不在防护范围，那需要有意为之。
+ * 区间、页大小与每块页数来自设备树（u-boot,redline-*），缺一个驱动就不 probe：宁可看不到 NAND 也不开着没有门的控制器。覆盖面：主设备、分区、以后的 UBI 一律经过这里。已知边界：绕过 SPI-MEM 直接写本控制器寄存器（mw/mm 命令）或刻意构造非常规操作的不在防护范围，那需要有意为之。
  */
 #define ZX_SFC_NAND_OP_BLOCK_ERASE	0xd8
 #define ZX_SFC_NAND_OP_PROGRAM_EXEC	0x10
@@ -302,8 +302,8 @@ static inline int zx_sfc_redline_check(struct zx_sfc_redline *rl, const struct z
  *   使能（TRIGGER bit1 没置位就置 bit0）→ 写 COMMAND/MODE/FORMAT/ADDRESS/LENGTH → CFG 读改写或上 0x1c440 → 清 IRQ_STATUS（写 0x3f）
  *   → 写方向先把 TX FIFO 预填（每判一次 FIFO_STATUS 的 TX 字段非零就写一个字，没空位就停）→ CTRL 读改写置 START
  *   → 写方向继续往 FIFO 填 / 读方向每判一次 RX 字段非零就读一个字 → 自旋等 STATUS bit0。
- * 与原厂的差别：原厂在等不到时靠 jiffies 超时打印信息，这里按轮询次数设上限（每次间隔 1 us）；出错或超时的善后（TRIGGER 清零、清 IRQ_STATUS）取自 133 驱动的 stop，原厂内核没有走过这条路，未核对。
- * 没有读 CTRL 等空闲、没有写 IRQ_ENABLE：原厂内核走过的路径都没有这两样，133 驱动的这两处写法不照搬。
+ * 与原厂的差别：原厂在等不到时靠 jiffies 超时打印信息，这里按轮询次数设上限（每次间隔 1 us）；出错或超时的善后（TRIGGER 清零、清 IRQ_STATUS）取自 ZX279133 驱动的 stop，原厂内核没有走过这条路，未核对。
+ * 没有读 CTRL 等空闲、没有写 IRQ_ENABLE：原厂内核走过的路径都没有这两样，ZX279133 驱动的这两处写法不照搬。
  * 要等的地方都有轮询上限：FIFO 等一个字约 100 ms，等完成位约 1 s，到点就报 -ETIMEDOUT 并善后。
  */
 #define ZX_SFC_FIFO_POLLS	100000
@@ -439,4 +439,4 @@ abort:
 	return ret;
 }
 
-#endif /* __ZTE_SFC_H */
+#endif /* __ZX279_SFC_H */
