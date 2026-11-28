@@ -21,6 +21,8 @@ extern uchar *arp_tx_packet;
 
 void arp_init(void);
 void arp_request(void);
+/* 读环境变量 arptimeout 定下本次网络命令的 ARP 重发间隔；值不合法时打印原因、返回 -EINVAL */
+int arp_timeout_from_env(void);
 void arp_raw_request(struct in_addr source_ip, const uchar *targetEther,
 	struct in_addr target_ip);
 int arp_timeout_check(void);
