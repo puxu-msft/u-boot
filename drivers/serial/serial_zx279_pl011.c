@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * 中兴微 ZX2791xx 的 UART 驱动（PL011 子集，ZX 寄存器布局）。布局与核对状态见 serial_zte_pl011.h。
+ * 中兴微 ZX279 系列的 UART 驱动（PL011 子集，中兴微 ZX 系列的寄存器布局）。布局与核对状态见 serial_zx279_pl011.h。
  *
  * 设备树属性：
+ *   compatible       "zte,zx279131-uart"（与本仓 OpenWrt 的设备树同名；原厂 DT 写作 "zte,pl011-uart"）
  *   reg              寄存器基址（原厂 DT：0x10d0d000）
  *   clock-frequency  UART 输入时钟，用来算波特率除数；skip-init 时不用
  *   clocks           可选，给了就用 clk 框架取频率（优先于 clock-frequency）
@@ -17,11 +18,11 @@
 #include <asm/io.h>
 #include <dm/device_compat.h>
 #include <linux/err.h>
-#include "serial_zte_pl011.h"
+#include "serial_zx279_pl011.h"
 
 DECLARE_GLOBAL_DATA_PTR;
 
-struct zte_pl011_plat {
+struct zx279_pl011_plat {
 	void __iomem *base;
 	u32 clock;
 	bool skip_init;
@@ -52,9 +53,9 @@ static void zx_uart_hw_setup(void __iomem *base, u32 clock, u32 baud)
 	zx_uart_wr(base, ZX_UART_CR, ZX_UART_CR_UARTEN | ZX_UART_CR_TXE | ZX_UART_CR_RXE);
 }
 
-static int zte_pl011_putc(struct udevice *dev, const char ch)
+static int zx279_pl011_putc(struct udevice *dev, const char ch)
 {
-	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	struct zx279_pl011_plat *plat = dev_get_plat(dev);
 
 	if (zx_uart_rd(plat->base, ZX_UART_FR) & ZX_UART_FR_TXFF)
 		return -EAGAIN;
@@ -62,9 +63,9 @@ static int zte_pl011_putc(struct udevice *dev, const char ch)
 	return 0;
 }
 
-static int zte_pl011_getc(struct udevice *dev)
+static int zx279_pl011_getc(struct udevice *dev)
 {
-	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	struct zx279_pl011_plat *plat = dev_get_plat(dev);
 	u32 data;
 
 	if (zx_uart_rd(plat->base, ZX_UART_FR) & ZX_UART_FR_RXFE)
@@ -76,9 +77,9 @@ static int zte_pl011_getc(struct udevice *dev)
 	return data & 0xff;
 }
 
-static int zte_pl011_pending(struct udevice *dev, bool input)
+static int zx279_pl011_pending(struct udevice *dev, bool input)
 {
-	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	struct zx279_pl011_plat *plat = dev_get_plat(dev);
 	u32 fr = zx_uart_rd(plat->base, ZX_UART_FR);
 
 	if (input)
@@ -87,9 +88,9 @@ static int zte_pl011_pending(struct udevice *dev, bool input)
 	return !!(fr & (ZX_UART_FR_BUSY_MASK | ZX_UART_FR_TXFF));
 }
 
-static int zte_pl011_setbrg(struct udevice *dev, int baudrate)
+static int zx279_pl011_setbrg(struct udevice *dev, int baudrate)
 {
-	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	struct zx279_pl011_plat *plat = dev_get_plat(dev);
 
 	if (plat->skip_init)
 		return 0;
@@ -99,9 +100,9 @@ static int zte_pl011_setbrg(struct udevice *dev, int baudrate)
 	return 0;
 }
 
-static int zte_pl011_of_to_plat(struct udevice *dev)
+static int zx279_pl011_of_to_plat(struct udevice *dev)
 {
-	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	struct zx279_pl011_plat *plat = dev_get_plat(dev);
 	fdt_addr_t addr = dev_read_addr(dev);
 	struct clk clk;
 	ulong rate;
@@ -119,9 +120,9 @@ static int zte_pl011_of_to_plat(struct udevice *dev)
 	return 0;
 }
 
-static int zte_pl011_probe(struct udevice *dev)
+static int zx279_pl011_probe(struct udevice *dev)
 {
-	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	struct zx279_pl011_plat *plat = dev_get_plat(dev);
 
 	if (plat->skip_init)
 		return 0;
@@ -133,31 +134,30 @@ static int zte_pl011_probe(struct udevice *dev)
 	return 0;
 }
 
-static const struct dm_serial_ops zte_pl011_ops = {
-	.putc = zte_pl011_putc,
-	.pending = zte_pl011_pending,
-	.getc = zte_pl011_getc,
-	.setbrg = zte_pl011_setbrg,
+static const struct dm_serial_ops zx279_pl011_ops = {
+	.putc = zx279_pl011_putc,
+	.pending = zx279_pl011_pending,
+	.getc = zx279_pl011_getc,
+	.setbrg = zx279_pl011_setbrg,
 };
 
-static const struct udevice_id zte_pl011_ids[] = {
+static const struct udevice_id zx279_pl011_ids[] = {
 	{ .compatible = "zte,zx279131-uart" },
-	{ .compatible = "zte,pl011-uart" },
 	{ }
 };
 
-U_BOOT_DRIVER(serial_zte_pl011) = {
-	.name = "serial_zte_pl011",
+U_BOOT_DRIVER(serial_zx279_pl011) = {
+	.name = "serial_zx279_pl011",
 	.id = UCLASS_SERIAL,
-	.of_match = zte_pl011_ids,
-	.of_to_plat = zte_pl011_of_to_plat,
-	.plat_auto = sizeof(struct zte_pl011_plat),
-	.probe = zte_pl011_probe,
-	.ops = &zte_pl011_ops,
+	.of_match = zx279_pl011_ids,
+	.of_to_plat = zx279_pl011_of_to_plat,
+	.plat_auto = sizeof(struct zx279_pl011_plat),
+	.probe = zx279_pl011_probe,
+	.ops = &zx279_pl011_ops,
 	.flags = DM_FLAG_PRE_RELOC,
 };
 
-#ifdef CONFIG_DEBUG_UART_ZTE_PL011
+#ifdef CONFIG_DEBUG_UART_ZX279_PL011
 
 #include <debug_uart.h>
 

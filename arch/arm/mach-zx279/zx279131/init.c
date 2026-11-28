@@ -29,7 +29,7 @@ int print_cpuinfo(void)
 	unsigned long midr;
 
 	asm volatile("mrs %0, midr_el1" : "=r" (midr));
-	printf("CPU:   ZTE ZX279131, %s (MIDR 0x%08lx)\n",
+	printf("CPU:   Sanechips ZX279131, %s (MIDR 0x%08lx)\n",
 	       (midr & ZX279131_MIDR_PART_MASK) == ZX279131_MIDR_CORTEX_A53 ? "Cortex-A53" : "unexpected core, expected Cortex-A53",
 	       midr);
 	return 0;
@@ -72,12 +72,12 @@ int dram_init(void)
 }
 
 /*
- * U-Boot 重定位的顶。缺省是可用 DRAM 的上沿，那里正是原厂 Linux 先分配大缓冲的地方（swiotlb 0x9cec9000–0x9cf09000，USB/PCIe 的 DMA 缓冲也从高地址往下分配），交接只停了网口、USB 与 PCIe 的总线主控还可能 DMA，U-Boot 的 malloc 区压在上面会被设备随机踩坏；所以重定位顶取 DT memory 节点的 zte,relocation-limit（暂定 0x90000000，上机读 /proc/iomem 后定稿，说明见 zx279131-f7610m-memory.dtsi），没有这个属性或不在 DRAM 范围内就退回缺省。
+ * U-Boot 重定位的顶。缺省是可用 DRAM 的上沿，那里正是原厂 Linux 先分配大缓冲的地方（swiotlb 0x9cec9000–0x9cf09000，USB/PCIe 的 DMA 缓冲也从高地址往下分配），交接只停了网口、USB 与 PCIe 的总线主控还可能 DMA，U-Boot 的 malloc 区压在上面会被设备随机踩坏；所以重定位顶取 DT memory 节点的 u-boot,relocation-limit（暂定 0x90000000，上机读 /proc/iomem 后定稿，说明见 zx279131-f7610m-memory.dtsi），没有这个属性或不在 DRAM 范围内就退回缺省。
  * 重定位去处（malloc、栈、gd、页表与 U-Boot 自身）约 21 MiB，在 [limit - 约 21 MiB, limit) 里；载入区必须避开 [limit - 32 MiB, memory 上沿)，见 README 的内存加载通道。
  */
 phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
 {
-	u64 limit = ofnode_read_u64_default(ofnode_path("/memory@80000000"), "zte,relocation-limit", 0);
+	u64 limit = ofnode_read_u64_default(ofnode_path("/memory@80000000"), "u-boot,relocation-limit", 0);
 
 	if (limit > gd->ram_base && limit < gd->ram_top)
 		return limit;
@@ -93,15 +93,15 @@ int dram_init_banksize(void)
 }
 
 /*
- * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（zte,handoff-record：起点与长度）第一个字写魔数 zte,handoff-marker-magic，并把缓存写回 DRAM——PSCI 整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。PSCI 复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
+ * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（u-boot,handoff-record：起点与长度）第一个字写魔数 u-boot,handoff-marker-magic，并把缓存写回 DRAM——PSCI 整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。PSCI 复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
  */
 static void zx279131_mark_handoff_record(void)
 {
 	ofnode mem = ofnode_path("/memory@80000000");
-	u32 magic = ofnode_read_u32_default(mem, "zte,handoff-marker-magic", 0);
+	u32 magic = ofnode_read_u32_default(mem, "u-boot,handoff-marker-magic", 0);
 	u32 rec[2];
 
-	if (!magic || ofnode_read_u32_array(mem, "zte,handoff-record", rec, 2))
+	if (!magic || ofnode_read_u32_array(mem, "u-boot,handoff-record", rec, 2))
 		return;
 	if (rec[1] < sizeof(magic) || rec[0] < gd->ram_base || rec[0] + rec[1] > gd->ram_base + gd->ram_size)
 		return;

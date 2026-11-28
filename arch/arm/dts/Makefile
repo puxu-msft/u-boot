@@ -1170,7 +1170,7 @@ dtb-$(CONFIG_TARGET_CORSTONE1000) += corstone1000-mps3.dtb \
 
 dtb-$(CONFIG_TARGET_COREPRIMEVELTE) += pxa1908-samsung-coreprimevelte.dtb
 
-dtb-$(CONFIG_ARCH_ZTE) += \
+dtb-$(CONFIG_ARCH_ZX279) += \
 	zx279131-f7610m.dtb \
 	zx279131-f7610m-qemu.dtb
 

@@ -1,31 +1,37 @@
-if ARCH_ZTE
-
-config SYS_VENDOR
-	default "zte"
+if ARCH_ZX279
 
 choice
-	prompt "ZTE board select"
+	prompt "ZX279 board select"
 
-config TARGET_ZX279131
-	bool "ZTE ZX279131 (ZXHN F7610M ONT)"
+config TARGET_ZTE_F7610M
+	bool "ZTE ZXHN F7610M (Sanechips ZX279131)"
+	select ZX279131
 	select POSITION_INDEPENDENT
 	select LINUX_KERNEL_IMAGE_HEADER
 	select ENV_RELOC_GD_ENV_ADDR
 	help
-	  The ZTE ZX279131 is a dual-core Cortex-A53 SoC with 512 MiB of DDR, a SPI NAND flash controller, two PCIe controllers, USB, a PON MAC and a built-in 4-port gigabit PHY, found in the China Mobile customised ZXHN F7610M ONT.
+	  The ZTE ZXHN F7610M is the China Mobile customised ONT built on the Sanechips ZX279131, a dual-core Cortex-A53 SoC with 512 MiB of DDR, a SPI NAND flash controller, two PCIe controllers, USB, a PON MAC and a built-in 4-port gigabit PHY.
 
 	  This target builds U-Boot as a payload: it is loaded into RAM by a running vendor system (kexec-style handover), entered at the start of the image with the MMU off and the DDR already initialised, and it does not train the DDR itself. Booting from reset needs a DDR initialisation that is not part of this port yet.
 
 endchoice
 
+config ZX279131
+	bool
+	help
+	  The Sanechips ZX279131 SoC: selected by the boards built on it, builds the SoC code in arch/arm/mach-zx279/zx279131/.
+
+config SYS_VENDOR
+	default "zte" if TARGET_ZTE_F7610M
+
 config SYS_SOC
-	default "zx279131" if TARGET_ZX279131
+	default "zx279131" if ZX279131
 
 config SYS_BOARD
-	default "zx279131" if TARGET_ZX279131
+	default "f7610m" if TARGET_ZTE_F7610M
 
 config SYS_CONFIG_NAME
-	default "zx279131" if TARGET_ZX279131
+	default "zx279131" if ZX279131
 
 # 映像头的 text_offset = TEXT_BASE - 这个值。内存加载通道约定：载入基址 0x88000000（2 MiB 对齐）、text_offset 0x80000（同 arm64 Linux 惯例）、入口 0x88080000 = TEXT_BASE，这样按约定地址载入时位置无关的自重定位什么都不用改。
 config LNX_KRNL_IMG_TEXT_OFFSET_BASE
