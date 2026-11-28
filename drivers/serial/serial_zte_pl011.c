@@ -83,7 +83,8 @@ static int zte_pl011_pending(struct udevice *dev, bool input)
 
 	if (input)
 		return !(fr & ZX_UART_FR_RXFE);
-	return !(fr & ZX_UART_FR_TXFE);
+	/* 与原厂 pl011_tx_empty 同：忙（0x300）或发送 FIFO 满都算还有字节没发完 */
+	return !!(fr & (ZX_UART_FR_BUSY_MASK | ZX_UART_FR_TXFF));
 }
 
 static int zte_pl011_setbrg(struct udevice *dev, int baudrate)

@@ -7,7 +7,7 @@
  *   (1) 原厂 DT：fdt-131G.dts 的 serial@10d0d000（compatible "zte,pl011-uart"），chosen 里 earlyprintk=pl011,0x10d0d000；
  *   (2) 原厂 4.1.25 内核（build/vendor-kernel/vmlinux.elf）：pl011_printch（0xffffffc0000926e0）直接轮询 base+0x14 的 bit5 再写 base+0x04；驱动里的 pl011_putc（0xffffffc0003267d0）轮询寄存器偏移表的 6 号项的 bit5，那张表（vmlinux.elf 文件偏移 0x9034e8，u16 数组 0x04,0x04,0x08,0,0,0,0x14,0x1c,0x20,0x24,0x28,0x30,0x34,0x38,0x40,0x3c,0x48,0x4c,0x50）的 6 号项正是 0x14，表里另有 0x24、0x28、0x30、0x34、0x40、0x4c，取值与相对顺序和主线 ZX 常量一致；
  *   (3) 主线 Linux 的 ZX_UART011_* 常量（include/linux/amba/serial.h，zx296702 一族）与同族 133 的 DT 用法。
- * 三者在 DR/FR 偏移与 TXFF（bit5）上一致，标“已核对”；IBRD/FBRD/LCRH/CR/IMSC/ICR 的取值都在原厂偏移表里，但原厂 4.1.25 主线版没有这张表、表项序号对应哪个寄存器名没有逐项证明（名称按主线的顺序对应），标“取值已核对、名称对应未证”；BUSY 在 ZX 布局里是 bit8（主线），原厂没有读它的路径，标“未核对”。
+ * 三者在 DR/FR 偏移与 TXFF（bit5）上一致，标“已核对”；IBRD/FBRD/LCRH/CR/IMSC/ICR 的取值都在原厂偏移表里，但原厂 4.1.25 主线版没有这张表、表项序号对应哪个寄存器名没有逐项证明（名称按主线的顺序对应），标“取值已核对、名称对应未证”；FR 的 BUSY：原厂 pl011_tx_empty（0xffffffc0003268b0）用 (fr_busy | TXFF) 判发送空，fr_busy 取自原厂的 UART 变体数据（0xffffffc0009831e4，在 0xffffffc000326624 存进 uap+408），值是 0x300（bit8、bit9），已核对；TXFE 在这个布局里的位置没有核对，本驱动不读它。
  */
 #ifndef __SERIAL_ZTE_PL011_H
 #define __SERIAL_ZTE_PL011_H
@@ -23,12 +23,11 @@
 #define ZX_UART_IMSC		0x40	/* 取值已核对、名称对应未证 */
 #define ZX_UART_ICR		0x4c	/* 取值已核对、名称对应未证 */
 
-/* FR：TXFF（bit5）已核对；RXFE、TXFE、BUSY 取主线（BUSY 在 ZX 布局里是 bit8，不是 ARM 原版的 bit3），未核对（本驱动不读 BUSY） */
-#define ZX_UART_FR_TXFE		(1U << 7)
+/* FR：TXFF（bit5）与忙掩码 0x300（pl011_tx_empty 用 busy|TXFF）已核对；RXFE 取主线，未核对 */
 #define ZX_UART_FR_RXFF		(1U << 6)
 #define ZX_UART_FR_TXFF		(1U << 5)
 #define ZX_UART_FR_RXFE		(1U << 4)
-#define ZX_UART_FR_BUSY		(1U << 8)
+#define ZX_UART_FR_BUSY_MASK	0x300U
 
 /* DR 的 [11:8] 是接收错误标志（与 ARM 原版同） */
 #define ZX_UART_DR_ERROR	0xf00U

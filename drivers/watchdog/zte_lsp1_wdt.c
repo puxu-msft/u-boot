@@ -10,7 +10,11 @@
  *
  * 计数速率（1024 Hz）：原厂内核 dmesg 打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”，取自 133 的 32768 Hz 输入除 32；这里写成 DT 的 clock-frequency，不去取时钟（U-Boot 没有这颗 SoC 的 clk 驱动）。
  *
- * 到期动作（复位还是中断）没有取证；内存加载验收时它是兜底：U-Boot 不喂就会按原厂配置到期回原厂系统。
+ * 到期动作（复位还是中断）没有取证；内存加载验收时它是兜底：U-Boot 不喂就会到期整机复位回原厂系统。
+ *
+ * 超时：DT 的 timeout-sec，板级取原厂的 16 秒。喂狗由 wdt 类的周期任务经 schedule() 完成，spi-nand 的每次轮询与 zte_sfc 的每个操作都会调 schedule()，命令行空等输入时也会调，所以 16 秒够用，不会被长操作饿死；死机或卡死时最迟 16 秒整机复位回原厂。
+ *
+ * stop：只让 U-Boot 不再喂狗，不关硬件——原厂的关闭序列没有取证，而这颗看门狗在 U-Boot 里的用处就是兜底回原厂。wdt_stop() 返回 0 才会注销周期喂狗任务，之后硬件继续计时、到期整机复位；板级的 reset_cpu() 先停喂再走 PSCI 复位，PSCI 没生效时原地空转也就不会有人喂狗。
  */
 
 #include <dm.h>
@@ -19,6 +23,7 @@
 #include <asm/io.h>
 #include <linux/delay.h>
 #include <linux/iopoll.h>
+#include <time.h>
 
 #define ZX_WDT_CONFIG		0x04
 #define ZX_WDT_LOAD		0x08
@@ -35,7 +40,7 @@
 #define ZX_WDT_MAX_COUNT	0xffffU
 #define ZX_WDT_DEFAULT_RATE	1024
 #define ZX_WDT_READY_TIMEOUT_US	10000
-#define ZX_WDT_EXPIRE_WAIT_MS	1500
+#define ZX_WDT_EXPIRE_WAIT_US	1500000
 
 struct zte_lsp1_wdt_priv {
 	void __iomem *base;
@@ -82,14 +87,25 @@ static int zte_lsp1_wdt_reset(struct udevice *dev)
 	return 0;
 }
 
-/* 与 133 驱动的 restart 同：把超时设成 1 秒再等，到期由硬件复位；等不到就返回 */
+/*
+ * 与 133 驱动的 restart 同：把超时设成 1 秒再等，到期由硬件复位；等不到就返回。
+ * 等待用不调 schedule() 的忙等：schedule() 会让周期任务把狗喂下去，1 秒的超时就永远到不了。
+ */
 static int zte_lsp1_wdt_expire_now(struct udevice *dev, ulong flags)
 {
 	int ret = zte_lsp1_wdt_start(dev, 1000, flags);
+	unsigned long begin;
 
 	if (ret)
 		return ret;
-	mdelay(ZX_WDT_EXPIRE_WAIT_MS);
+	begin = timer_get_us();
+	while (timer_get_us() - begin < ZX_WDT_EXPIRE_WAIT_US)
+		;
+	return 0;
+}
+
+static int zte_lsp1_wdt_stop(struct udevice *dev)
+{
 	return 0;
 }
 
@@ -106,6 +122,7 @@ static int zte_lsp1_wdt_probe(struct udevice *dev)
 
 static const struct wdt_ops zte_lsp1_wdt_ops = {
 	.start = zte_lsp1_wdt_start,
+	.stop = zte_lsp1_wdt_stop,
 	.reset = zte_lsp1_wdt_reset,
 	.expire_now = zte_lsp1_wdt_expire_now,
 };
