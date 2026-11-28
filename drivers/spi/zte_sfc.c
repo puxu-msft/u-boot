@@ -42,12 +42,12 @@ static inline void zte_sfc_write(struct zte_sfc_priv *priv, unsigned int reg, u3
 	writel(value, priv->base + reg);
 }
 
-/* 与原厂 spifc_enable 同：TRIGGER 的忙位没置时置使能位，不清它 */
+/* 与原厂 spifc_enable 同：TRIGGER 的 bit1 没置位时置使能位 bit0，不清它 */
 static void zte_sfc_enable(struct zte_sfc_priv *priv)
 {
 	u32 trigger = zte_sfc_read(priv, ZX_SFC_TRIGGER);
 
-	if (!(trigger & ZX_SFC_TRIGGER_BUSY))
+	if (!(trigger & ZX_SFC_TRIGGER_BIT1))
 		zte_sfc_write(priv, ZX_SFC_TRIGGER, trigger | ZX_SFC_TRIGGER_ENABLE);
 }
 
