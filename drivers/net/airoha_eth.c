@@ -1620,11 +1620,12 @@ static int airoha_eth_port_of_to_plat(struct udevice *dev)
 }
 
 /*
- * EN7528 内置 GPHY（交换芯片 MDIO 地址 9–12，PHY ID 0x03a29491）在 U-Boot 入口的设置，照原厂 tcboot 每次复位交换芯片之后做的那几步（tcboot-stage2 的 0x87fc0fa8 Rext、0x87fc12d0 CTRL1000 = 0；GS2107 docs/35 N45）：PHY 9 上做一次 Rext 修调，四口只通告 10/100，再重启自协商。
- * tcboot 自动启动跳进 U-Boot 之前还会打一次 GSW 复位脉冲，之后不再设 GPHY；GPHY 以复位缺省（通告千兆、没有 Rext）协商时每轮约一半机会接通、约 3.7 s 一轮，常超过网络一级等链路的上限。U-Boot 段只取启动件，百兆足够；Linux 复位交换芯片之后自己做全套配置表与校准，不受这里影响。
- * 只在 GPHY 还在缺省态（有口的 CTRL1000 通告千兆）时动手：已经设好的（如 chainload 版由现行 U-Boot 起来时）不重启自协商、不打断链路。
+ * EN7528 内置 GPHY（交换芯片 MDIO 地址 9–12，PHY ID 0x03a29491）在 U-Boot 入口的设置。tcboot 自动启动跳进 U-Boot 之前打一次 GSW 复位脉冲，之后不再设 GPHY，GPHY 回到复位缺省（通告千兆、没有 Rext；GS2107 docs/35 N45 的 E2 实测）。原厂的规律是每次复位之后由接手的那一级重新设 GPHY：tcboot 自己的以太网初始化只做 Rext、只通告百兆（tcboot-stage2 的 0x87fc0fa8、0x87fc12d0），不做配置表与其余校准；原厂内核的 eth_ephy.ko（tcPhyInit 0x12380）做全套——逐个 PHY 的 BMCR 软复位、配置表、Rext/R45/TX offset/TX amp/RX offset 片上校准，再通告千兆。脉冲之后接手的是我们的 U-Boot，这里补上原厂内核那一步，U-Boot 段因此也能用千兆。
+ * 缺省（CONFIG_EN7528_GPHY_ENTRY_CAL=y）照原厂内核做全套（en7528_gphy_cal_all；Linux 侧的同一移植是 OpenWrt 内核补丁 917，规格与上机比对见 docs/35 N3）。依据 docs/35 N45 的 E5：脉冲之后只补 Rext、通告千兆，10 轮里 4 s 内接通只有 4 轮，失败轮两端接收器都没就绪（1000BASE-T 状态 0x48ff）；做全套之后通告千兆，两种复位方式各 10 轮都以千兆接通，链路等待 2.26–2.43 s、状态 0x7800（captures/gphy-e5cal-20261128-2143），全套本身 750–771 ms。CONFIG_EN7528_GPHY_ENTRY_CAL=n 时照 tcboot 只做 Rext、只通告百兆（N45 的修法 ①，E3、E5 与上面那次对照里链路等待 2.27–2.88 s），省下这约 0.76 s，U-Boot 段只用百兆。Linux 复位交换芯片之后自己再做一遍全套，不受这里影响。
+ * 只在 GPHY 还在复位缺省态时动手，判据是公共 PHY 9 的 Rext 寄存器：1e.0x0e0 = 0x2020 且 1f.0x115 = 0x0004（E2 实测的复位值），两项都是才动手，两种做法共用；读不到时按缺省态处理。已经设过的不动（只做 Rext 后是 0x1818/0x0003；全套之后 0x0e0 的低 6 位是最后一次 R45 扫描的 DAC 码，如 0x1819），如 chainload 版由现行 U-Boot 起来时，不重启自协商、不打断链路。只做 Rext 的做法里 Rext 饱和时按复位值写回，看上去仍是缺省态，下一次入口会再做一遍；全套之后 R45 扫描改写了 0x0e0 的低位，不会再做。
+ * 全套的边界：chip SCU 0x174[19:18] 为 1 或 3（40 MHz 共时钟）时原厂先写一段 PLL 序列再校准，这一支没有移植，全套跳过（cal=skip-xtal）；入口在缺省做法下遇到它时在控制台打一行原因与可选做法，并回落到 tcboot 式做法（Rext、只通告百兆），免得这类板子又回到缺省态的慢建链；运行期显式的 gphy setup cal 只报、不回落。入口结果不是 cal=ok 时（MDIO 出错、有码饱和或比较器出错、跳过）在控制台打一行 gphysetup 的内容，不拦启动。
  * tcboot 的遗留代码把 PHY 9–11 的页寄存器（reg31）留在 0x8000；0–15 号寄存器分不分页未核实，访问前先回页 0 是保险做法，设完都留在页 0。
- * MMD 间接访问是 reg13/14 上的多次事务，期间暂停交换芯片的 PHY 自动轮询与 EEE 轮询（0x7018 的 [30:16]），免得硬件轮询的 MDIO 访问插进来；tcboot 在 Rext 之后才开轮询，原厂与我们的 Linux 都不开。
+ * MMD 间接访问是 reg13/14 上的多次事务，期间暂停交换芯片的 PHY 自动轮询与 EEE 轮询（0x7018 的 [30:24] 与 [22:16]，即 SWITCH_PHY_AP_EN 与 SWITCH_EEE_POLL_EN，bit23 不动），免得硬件轮询的 MDIO 访问插进来；tcboot 在 Rext 之后才开轮询，原厂与我们的 Linux 都不开。
  */
 #define EN7528_GPHY_FIRST		9
 #define EN7528_GPHY_LAST		12
@@ -1634,10 +1635,12 @@ static int airoha_eth_port_of_to_plat(struct udevice *dev)
 #define EN7528_GPHY_PAGE		0x1f
 #define EN7528_MMD_VEND1		0x1e
 #define EN7528_MMD_VEND2		0x1f
-#define EN7528_REXT_START		0x20
-#define EN7528_REXT_MAX			0x3f
+#define EN7528_REXT_RESET_E0		0x2020	/* PHY 9 的 1e.0x0e0 与 1f.0x115 的复位值（docs/35 N45 E2 实测）：入口据此判断 GPHY 是否还在缺省态 */
+#define EN7528_REXT_RESET_115		0x0004
 #define EN7528_GPHY_SETUP_REXT		BIT(0)
 #define EN7528_GPHY_SETUP_ADV100	BIT(1)
+#define EN7528_GPHY_SETUP_CAL		BIT(2)	/* 原厂 tcPhyInit 全套：BMCR 软复位、配置表、自协商、片上校准（含 Rext），见 en7528_gphy_cal_all */
+#define EN7528_GPHY_SETUP_CAL_FALLBACK	BIT(3)	/* 只给入口用：全套因 40 MHz 共时钟跳过时打印原因并改做 REXT|ADV100；运行期显式的 cal 不带它 */
 #define EN7528_SWITCH_READY		0x000c	/* bit17：GSW 复位释放后就绪（原厂 eth.ko macReset 轮询它） */
 #define EN7528_SWITCH_READY_BIT		BIT(17)
 
@@ -1680,12 +1683,6 @@ static int en7528_mmd_rd(struct udevice *mdio, int addr, int dev, int reg)
 	return en7528_gphy_rd(mdio, addr, MII_MMD_DATA);
 }
 
-static int en7528_mmd_wr(struct udevice *mdio, int addr, int dev, int reg, u16 val)
-{
-	en7528_mmd_sel(mdio, addr, dev, reg);
-	return en7528_gphy_wr(mdio, addr, MII_MMD_DATA, val);
-}
-
 /* 地址上是不是 EN7528 内置 GPHY：先按当前页读 ID，页寄存器不为 0 时回页 0 再读一次，仍不是就把页寄存器还原 */
 static bool en7528_gphy_is(struct udevice *mdio, int addr)
 {
@@ -1716,111 +1713,598 @@ static u32 en7528_gphy_ports(struct udevice *mdio)
 	return ports;
 }
 
-/* Rext 的一次比较：PHY 9 的 0x17c 置 1，等 100 µs（原厂内核的等待；tcboot 等一个约 10 ms 的节拍），0x17b[0] 是完成位，比较结果在 0x17a[8] */
-static int en7528_rext_compare(struct udevice *mdio, int *comp)
-{
-	int done, val;
+/*
+ * 原厂内核的全套设置：照 OpenWrt 内核补丁 917（组补丁 0077，mtk-ge-soc.c 的 en7528_gphy_init_all 一族）把原厂 eth_ephy.ko 的 tcPhyInit（0x12380）搬进 U-Boot：对 PHY 9..12 逐个做 BMCR 软复位 → 配置表写给全部 GPHY（LED 项除外）→ 开自协商 → 校准（第一个 PHY 先做一次 Rext，之后 R45、TX offset、TX amp、RX offset）。比较器、握手寄存器（1e.0x17a/0x17b/0x17c）与 R45 扫描用的 DAC 码（1e.0x0e0）都在公共 PHY（第一个 GPHY）上，所以四个 PHY 串行做。规格与上机比对见 docs/35 N3。
+ * 函数名、步骤、常数与 917 逐段对应，便于并排核对；917 的 en7528_mmd_sel、en7528_gphy_init_all 在这里是 en7528_cal_mmd_sel、en7528_gphy_cal_all（前者与上面只读寄存器用的 en7528_mmd_sel 区分）。与 917 的差异：U-Boot 单线程，没有 MDIO 总线锁，交换芯片的 PHY 自动轮询由调用方 en7528_gphy_apply 暂停；GPHY 按 en7528_gphy_ports 认出的地址做（GS2107 上就是 9–12），公共 PHY 不在其中时不做；chip SCU 是固定地址，没有“找不到 chip SCU”这一支；Rext 另供只做 Rext 的 tcboot 式做法用（en7528_gphy_rext_alone，不写 chip SCU）；结果记进 env 而不是内核日志。
+ */
+#define EN7528_PAGE_EXT1		0x0001	/* 917 的 MTK_PHY_PAGE_EXTENDED_1 */
+#define EN7528_PAGE_TR			0x52b5	/* 917 的 MTK_PHY_PAGE_EXTENDED_52B5：Token Ring */
+/* chip SCU：物理 0x1fa20000（arch/mips/mach-en75xx/include/mach/en75xx.h 的 EN75XX_CHIP_SCU_BASE；OpenWrt target/linux/econet/dts/en7528.dtsi 的 chip_scu: syscon@1fa20000，917 经 econet,en7528-chip-scu 找它），本驱动的写法是直接用 KSEG1 地址 */
+#define EN7528_SCU_REXT			0xbfa2016c	/* 原厂把 Rext 码 [5:3] 写进 [15:13]，按 16 位写回（GS2107 上写后读回仍为 0，含义未知） */
+#define EN7528_SCU_XTAL			0xbfa20174	/* [19:18]：原厂在 1、3（40 MHz 共时钟）时先经第一个 GPHY 写一段 PLL 序列再校准 */
 
-	en7528_mmd_wr(mdio, EN7528_GPHY_CAL, EN7528_MMD_VEND1, 0x17c, 0x0001);
-	udelay(100);
-	done = en7528_mmd_rd(mdio, EN7528_GPHY_CAL, EN7528_MMD_VEND1, 0x17b);
-	en7528_mmd_wr(mdio, EN7528_GPHY_CAL, EN7528_MMD_VEND1, 0x17c, 0x0000);
-	if (done < 0)
-		return done;
-	if (!(done & 0x1))
-		return -ETIMEDOUT;
-	val = en7528_mmd_rd(mdio, EN7528_GPHY_CAL, EN7528_MMD_VEND1, 0x17a);
-	if (val < 0)
-		return val;
-	*comp = (val >> 8) & 0x1;
-	return 0;
+#define EN7528_CAL_ERROR		0xfd
+#define EN7528_CAL_SATURATION		0xfe
+#define EN7528_CAL_FINISH		0xff
+
+/* en7528_gphy_cal_all 的结果 */
+enum en7528_cal_outcome {
+	EN7528_CAL_OUT_OK,		/* 做完，各码都正常翻转（cal=ok） */
+	EN7528_CAL_OUT_FLAWED,		/* 做完，有码饱和或比较器出错（cal=sat、cal=err） */
+	EN7528_CAL_OUT_MDIO,		/* MDIO 出错，中途停下（cal=mdio…） */
+	EN7528_CAL_OUT_SKIP_XTAL,	/* 40 MHz 共时钟，没动 PHY（cal=skip-xtal） */
+	EN7528_CAL_OUT_SKIP_NOPHY,	/* 公共 PHY 不在 ports 里，没动 PHY（cal=skip-nophy9） */
+};
+
+static u32 en7528_scu_xtal(void)
+{
+	return readl((void __iomem *)(uintptr_t)EN7528_SCU_XTAL);
+}
+
+/* [19:18] 为 1 或 3：40 MHz 共时钟，原厂在校准前先写一段 PLL 序列，这一支没有移植也没有验证过 */
+static bool en7528_xtal_coclock(u32 xtal)
+{
+	return ((xtal >> 18) & 0x3) == 1 || ((xtal >> 18) & 0x3) == 3;
+}
+
+/* 每个 PHY 的结果：r45[4]、txoff[4]、txamp[4]，状态是 EN7528_CAL_*，0 表示没做 */
+struct en7528_cal_res {
+	u8 code[12];
+	u8 st[12];
+};
+
+struct en7528_gphy_ctx {
+	struct udevice *mdio;
+	int common;		/* 公共 PHY 地址（第一个 GPHY） */
+	int err;		/* 第一次 MDIO 错误 */
+};
+
+/* 出过一次错就不再发事务：mt7531-mdio 的每次 PHY_IAC 访问要等 100 ms 才超时，总线不通时照发，一次 cal 的上万次事务会卡二十多分钟 */
+static u16 en7528_rd(struct en7528_gphy_ctx *c, int addr, int reg)
+{
+	int v;
+
+	if (c->err)
+		return 0;
+	v = en7528_gphy_rd(c->mdio, addr, reg);
+	if (v < 0) {
+		c->err = v;
+		return 0;
+	}
+	return v;
+}
+
+static void en7528_wr(struct en7528_gphy_ctx *c, int addr, int reg, u16 val)
+{
+	int r;
+
+	if (c->err)
+		return;
+	r = en7528_gphy_wr(c->mdio, addr, reg, val);
+	if (r < 0)
+		c->err = r;
+}
+
+/* MMD 经 C22 寄存器 13/14 间接访问，先回到页 0（与原厂 tcMiiExtStationWrite_CL22 相同） */
+static void en7528_cal_mmd_sel(struct en7528_gphy_ctx *c, int addr, int dev, int reg)
+{
+	en7528_wr(c, addr, EN7528_GPHY_PAGE, 0);
+	en7528_wr(c, addr, MII_MMD_CTRL, dev);
+	en7528_wr(c, addr, MII_MMD_DATA, reg);
+	en7528_wr(c, addr, MII_MMD_CTRL, MII_MMD_CTRL_NOINCR | dev);
+}
+
+static u16 en7528_mrd(struct en7528_gphy_ctx *c, int addr, int dev, int reg)
+{
+	en7528_cal_mmd_sel(c, addr, dev, reg);
+	return en7528_rd(c, addr, MII_MMD_DATA);
+}
+
+static void en7528_mwr(struct en7528_gphy_ctx *c, int addr, int dev, int reg, u16 val)
+{
+	en7528_cal_mmd_sel(c, addr, dev, reg);
+	en7528_wr(c, addr, MII_MMD_DATA, val);
+}
+
+/* Token Ring 写：页 0x52b5，数据低 16 位进 reg17、高位进 reg18，再往 reg16 写命令（bit15 起动、bit13 为 0 即写、[12:11] 通道、[10:7] 节点、[6:1] 数据地址；与 mtk-phy-lib 的 __mtk_tr_write 同一格式），写完回到页 0 */
+static void en7528_tr_wr(struct en7528_gphy_ctx *c, int addr, u8 data_addr, u32 val)
+{
+	en7528_wr(c, addr, EN7528_GPHY_PAGE, EN7528_PAGE_TR);
+	en7528_wr(c, addr, 0x11, val & 0xffff);
+	en7528_wr(c, addr, 0x12, val >> 16);
+	/* PMA 节点：ch 1、node 0xf */
+	en7528_wr(c, addr, 0x10, BIT(15) | (0x1 << 11) | (0xf << 7) | ((data_addr & 0x3f) << 1));
+	en7528_wr(c, addr, EN7528_GPHY_PAGE, 0);
+}
+
+/* 原厂 mt75xxGe_cfg_cl45（eth_ephy.ko .data+0x64）。原厂表里的 LED 寄存器（MMD 0x1f 0x21、0x24–0x27）不在这里，同 917（Linux 的 LED 归 LED 框架管；U-Boot 段不写 LED 项，保持复位后的值）。MMD 0x1f 是整组 GPHY 共用的寄存器，写给任一地址都对全部生效。 */
+static const struct {
+	u8 dev;
+	u16 reg;
+	u16 val;
+} en7528_gphy_cfg[] = {
+	{ 0x1f, 0x273, 0x1000 }, { 0x1f, 0x272, 0x7cff }, { 0x1f, 0x268, 0x0728 }, { 0x1f, 0x269, 0x444f },
+	{ 0x1f, 0x271, 0x7e14 }, { 0x1f, 0x272, 0x7cff }, { 0x1f, 0x044, 0x0030 }, { 0x1f, 0x27c, 0x0808 },
+	{ 0x1f, 0x27b, 0x0177 }, { 0x1f, 0x417, 0x7775 },
+	{ 0x1e, 0x000, 0x0187 }, { 0x1e, 0x001, 0x01c0 }, { 0x1e, 0x002, 0x01c2 }, { 0x1e, 0x003, 0x0109 },
+	{ 0x1e, 0x004, 0x0200 }, { 0x1e, 0x005, 0x0202 }, { 0x1e, 0x006, 0x0387 }, { 0x1e, 0x007, 0x03c0 },
+	{ 0x1e, 0x008, 0x03c2 }, { 0x1e, 0x009, 0x0309 }, { 0x1e, 0x00a, 0x0000 }, { 0x1e, 0x00b, 0x0002 },
+	{ 0x1e, 0x013, 0x0000 }, { 0x1e, 0x014, 0x0000 }, { 0x1e, 0x03e, 0x0000 }, { 0x1e, 0x044, 0x0060 },
+	{ 0x1e, 0x176, 0x5500 }, { 0x1e, 0x177, 0x0000 }, { 0x1e, 0x041, 0x3333 }, { 0x1e, 0x040, 0x0000 },
+	{ 0x1e, 0x201, 0x4000 }, { 0x1e, 0x190, 0x0110 }, { 0x1e, 0x0a6, 0x0350 }, { 0x1e, 0x0b6, 0x7777 },
+	{ 0x07, 0x03c, 0x0000 },
+};
+
+/* 原厂 mt75xxGe_cfg_tr，PMA 节点 */
+static const struct {
+	u8 addr;
+	u32 val;
+} en7528_gphy_cfg_tr[] = {
+	{ 0x00, 0x00002b }, { 0x17, 0x060671 }, { 0x18, 0x0e2e00 }, { 0x12, 0x3c4d2a }, { 0x03, 0x082422 },
+};
+
+/* 原厂 ZCAL_TO_R45ohm_TBL（eth_ephy.ko .rodata+0xdc） */
+static const u8 en7528_zcal_to_r45[64] = {
+	0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e, 0x7b, 0x78, 0x75, 0x72, 0x70, 0x6e, 0x6b, 0x69, 0x67,
+	0x65, 0x63, 0x61, 0x4f, 0x4d, 0x4b, 0x4a, 0x48, 0x46, 0x45, 0x43, 0x42, 0x41, 0x2f, 0x2e, 0x2d,
+	0x2b, 0x2a, 0x29, 0x28, 0x27, 0x26, 0x25, 0x24, 0x22, 0x22, 0x21, 0x20, 0x0f, 0x0e, 0x0d, 0x0c,
+	0x0b, 0x0a, 0x0a, 0x09, 0x08, 0x07, 0x07, 0x06, 0x05, 0x04, 0x04, 0x03, 0x02, 0x02, 0x01, 0x01,
+};
+
+static void en7528_gphy_cfg_load(struct en7528_gphy_ctx *c, int addr)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(en7528_gphy_cfg); i++)
+		en7528_mwr(c, addr, en7528_gphy_cfg[i].dev, en7528_gphy_cfg[i].reg, en7528_gphy_cfg[i].val);
+	en7528_wr(c, addr, MII_CTRL1000, 0x0600);
+	en7528_wr(c, addr, EN7528_GPHY_PAGE, EN7528_PAGE_EXT1);
+	en7528_wr(c, addr, 0x14, 0x3a14);
+	en7528_wr(c, addr, EN7528_GPHY_PAGE, 0);
+	for (i = 0; i < ARRAY_SIZE(en7528_gphy_cfg_tr); i++)
+		en7528_tr_wr(c, addr, en7528_gphy_cfg_tr[i].addr, en7528_gphy_cfg_tr[i].val);
+}
+
+/* 一次比较：公共 PHY 的 0x17c 置 1，固定等 delay µs，0x17b[0] 为完成位（原厂不轮询） */
+static bool en7528_cal_wait(struct en7528_gphy_ctx *c, unsigned int delay)
+{
+	bool done;
+
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x17c, 0x0001);
+	udelay(delay);
+	done = en7528_mrd(c, c->common, EN7528_MMD_VEND1, 0x17b) & 0x1;
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x17c, 0x0000);
+	return done;
+}
+
+static u8 en7528_cal_comp(struct en7528_gphy_ctx *c)
+{
+	return (en7528_mrd(c, c->common, EN7528_MMD_VEND1, 0x17a) >> 8) & 0x1;
+}
+
+/* 逐码步进直到比较器翻转：返回 FINISH/SATURATION/ERROR，*code 是翻转（或饱和、出错）时的码。write() 把码写进被扫描的字段。 */
+static u8 en7528_cal_sweep(struct en7528_gphy_ctx *c, int *code, int lo, int hi, unsigned int delay,
+			   void (*write)(struct en7528_gphy_ctx *c, void *arg, int code), void *arg)
+{
+	u8 c0;
+	int step;
+
+	write(c, arg, *code);
+	if (!en7528_cal_wait(c, delay) || c->err)
+		return EN7528_CAL_ERROR;
+	c0 = en7528_cal_comp(c);
+	step = c0 ? -1 : 1;
+	for (;;) {
+		*code += step;
+		write(c, arg, *code);
+		if (!en7528_cal_wait(c, delay) || c->err)
+			return EN7528_CAL_ERROR;
+		if (en7528_cal_comp(c) != c0)
+			return EN7528_CAL_FINISH;
+		if (*code == lo || *code == hi)
+			return EN7528_CAL_SATURATION;
+	}
+}
+
+static void en7528_write_e0(struct en7528_gphy_ctx *c, void *arg, int code)
+{
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e0, *(u16 *)arg | code);
 }
 
 /*
- * Rext 修调，比较与写回同 tcboot 0x87fc0fa8 与原厂内核 GECal_Rext（Linux 侧见 OpenWrt 内核补丁 917 的 en7528_gphy_rext）：从 0x20 起逐码写 1e.0x0e0，直到比较器翻转；成功写回 1e.0x0e0 的 [13:8] 与 [5:0]、1f.0x115（BG_RASEL = 码的 [5:3]），饱和时按 0x20 写回（即复位值），出错时 1e.0x0e0 写回原值 | 0x20。tcboot 不写 SCU 0x16c，这里也不写。
- * 前后照原厂内核的校准进入与还原（917 的 en7528_gphy_cal）：PHY 9 强制 1000 全双工、1f.0x100 = 0xc000、1e.0x145 = 0x1010、1e.0x185 = 0、1e.0x0fb = 0x0100，做完还原 BMCR、1f.0x100 与这三项。Linux 侧在 GS2107 上实测：不做这几步、每次比较等 100 µs 时 Rext 走满 31 步饱和，做了得 0x18、8 步，与原厂日志相同（captures/layout-audit-20261125/gphycal-stage-ab.log）。原厂内核把 0x185、0x0fb 留在校准值，那是接着做 R45 等几项的前提；这里只做 Rext，一并还原。
- * 返回 0（翻转结束）、1（饱和）或负的错误码，*code 是写回的码。
+ * Rext 修调，917 的 en7528_gphy_rext（原厂内核 GECal_Rext；比较与写回同 tcboot 0x87fc0fa8）：从 0x20 起逐码写公共 PHY 的 1e.0x0e0，直到比较器翻转；成功写回 0x0e0 的 [13:8] 与 [5:0]、1f.0x115（BG_RASEL = 码的 [5:3]），饱和时按 0x20 写回（即复位值），出错时 0x0e0 写回原值 | 0x20。只做扫描与写回，校准准备与还原由调用方做（en7528_gphy_cal、en7528_gphy_rext_alone）。
+ * scu 为真时照原厂内核再把码的 [5:3] 写进 chip SCU 0x16c 的 [15:13]；tcboot 不写它。
  */
-static int en7528_gphy_rext(struct udevice *mdio, int *code)
+static u8 en7528_gphy_rext(struct en7528_gphy_ctx *c, int *rext, bool scu)
 {
-	const int pa = EN7528_GPHY_CAL;
-	int bmcr, r145, r185, r0fb, saved, c0, c, step, ret, st = 0;
+	void __iomem *scu_rext = (void __iomem *)(uintptr_t)EN7528_SCU_REXT;
+	u16 e0_saved, zero = 0;
+	int code = 0x20;
+	u8 st;
 
-	*code = EN7528_REXT_START;
-	en7528_gphy_wr(mdio, pa, EN7528_GPHY_PAGE, 0);
-	bmcr = en7528_gphy_rd(mdio, pa, MII_BMCR);
-	en7528_gphy_wr(mdio, pa, MII_BMCR, BMCR_SPEED1000 | BMCR_FULLDPLX);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND2, 0x100, 0xc000);
-	r145 = en7528_mmd_rd(mdio, pa, EN7528_MMD_VEND1, 0x145);
-	r185 = en7528_mmd_rd(mdio, pa, EN7528_MMD_VEND1, 0x185);
-	r0fb = en7528_mmd_rd(mdio, pa, EN7528_MMD_VEND1, 0x0fb);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x145, 0x1010);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x185, 0x0000);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0fb, 0x0100);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0db, 0x1110);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0dc, 0x0000);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e1, 0x0000);
+	e0_saved = en7528_mrd(c, c->common, EN7528_MMD_VEND1, 0x0e0);
+	st = en7528_cal_sweep(c, &code, 0x00, 0x3f, 100, en7528_write_e0, &zero);
+	if (st == EN7528_CAL_SATURATION)
+		code = 0x20;
+	if (st == EN7528_CAL_ERROR) {
+		en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e0, e0_saved | 0x20);
+		code = 0x20;
+	} else {
+		u32 r;
 
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0db, 0x1110);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0dc, 0x0000);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0e1, 0x0000);
-	saved = en7528_mmd_rd(mdio, pa, EN7528_MMD_VEND1, 0x0e0);
-	ret = saved < 0 ? saved : 0;
-	if (!ret) {
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0e0, *code);
-		ret = en7528_rext_compare(mdio, &c0);
-	}
-	if (!ret) {
-		step = c0 ? -1 : 1;
-		for (;;) {
-			*code += step;
-			en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0e0, *code);
-			ret = en7528_rext_compare(mdio, &c);
-			if (ret || c != c0)
-				break;
-			if (*code == 0 || *code == EN7528_REXT_MAX) {
-				*code = EN7528_REXT_START;
-				st = 1;
-				break;
-			}
+		en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e0, code | e0_saved);
+		en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e0, (code << 8) | code);
+		/* BG_RASEL 是整组共用的寄存器 */
+		en7528_mwr(c, c->common, EN7528_MMD_VEND2, 0x115, (code >> 3) & 0x7);
+		if (scu) {
+			r = readl(scu_rext);
+			writel(((((code >> 3) & 0x7) << 13) | (r & 0x1fff)) & 0xffff, scu_rext);
 		}
 	}
-	if (ret) {
-		*code = EN7528_REXT_START;
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0e0, (saved < 0 ? 0 : saved) | EN7528_REXT_START);
-	} else {
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0e0, *code | saved);
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0e0, (*code << 8) | *code);
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND2, 0x115, (*code >> 3) & 0x7);
-	}
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0db, 0x0000);
-
-	if (r0fb >= 0)
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x0fb, r0fb);
-	if (r185 >= 0)
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x185, r185);
-	if (r145 >= 0)
-		en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND1, 0x145, r145);
-	en7528_mmd_wr(mdio, pa, EN7528_MMD_VEND2, 0x100, 0x0000);
-	en7528_gphy_wr(mdio, pa, EN7528_GPHY_PAGE, 0);
-	if (bmcr >= 0)
-		en7528_gphy_wr(mdio, pa, MII_BMCR, bmcr);
-	return ret ? ret : st;
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0db, 0x0000);
+	*rext = code;
+	return st;
 }
 
-/* 对 ports 里的 GPHY 做 flags 里的几步（EN7528_GPHY_SETUP_*：Rext 只在 PHY 9 上做；ADV100 是 CTRL1000 = 0 再重启自协商），把做了什么写进 buf（rext=0x.. 是翻转结束的码，sat 是饱和、按复位值写回，errN 是出错） */
-static void en7528_gphy_apply(struct airoha_eth *eth, struct udevice *mdio, u32 ports, int flags, char *buf, size_t len)
+/*
+ * 只做 Rext（tcboot 式做法与 gphy setup rext）。前后照原厂内核的校准进入与还原（917 的 en7528_gphy_cal）：公共 PHY 强制 1000 全双工、1f.0x100 = 0xc000、1e.0x145 = 0x1010、1e.0x185 = 0、1e.0x0fb = 0x0100，做完还原 BMCR、1f.0x100 与这三项。Linux 侧在 GS2107 上实测：不做这几步、每次比较等 100 µs 时 Rext 走满 31 步饱和，做了得 0x18、8 步，与原厂日志相同（captures/layout-audit-20261125/gphycal-stage-ab.log）。原厂内核把 0x185、0x0fb 留在校准值，那是接着做 R45 等几项的前提；这里只做 Rext，一并还原。
+ */
+static u8 en7528_gphy_rext_alone(struct en7528_gphy_ctx *c, int *code)
 {
+	const int pa = c->common;
+	u16 bmcr, r145, r185, r0fb;
+	u8 st;
+
+	en7528_wr(c, pa, EN7528_GPHY_PAGE, 0);
+	bmcr = en7528_rd(c, pa, MII_BMCR);
+	en7528_wr(c, pa, MII_BMCR, BMCR_SPEED1000 | BMCR_FULLDPLX);
+	en7528_mwr(c, pa, EN7528_MMD_VEND2, 0x100, 0xc000);
+	r145 = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x145);
+	r185 = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x185);
+	r0fb = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x0fb);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x145, 0x1010);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x185, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0fb, 0x0100);
+
+	st = en7528_gphy_rext(c, code, false);
+
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0fb, r0fb);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x185, r185);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x145, r145);
+	en7528_mwr(c, pa, EN7528_MMD_VEND2, 0x100, 0x0000);
+	en7528_wr(c, pa, EN7528_GPHY_PAGE, 0);
+	en7528_wr(c, pa, MII_BMCR, bmcr);
+	return st;
+}
+
+struct en7528_field {
+	int addr;
+	u16 reg;
+	u16 base;	/* 字段之外的位 */
+	u8 shift;
+};
+
+static void en7528_write_field(struct en7528_gphy_ctx *c, void *arg, int code)
+{
+	struct en7528_field *f = arg;
+
+	en7528_mwr(c, f->addr, EN7528_MMD_VEND1, f->reg, f->base | (code << f->shift));
+}
+
+static void en7528_write_offset(struct en7528_gphy_ctx *c, void *arg, int v)
+{
+	/* 符号-幅值编码，bit5 为负号 */
+	en7528_write_field(c, arg, v >= 0 ? v : (0x20 | -v));
+}
+
+/* 一个 PHY 的校准，照原厂 doGePhyALLAnalogCal_R45（0x10fc4）。res 收结果供记录：r45[4]、txoff[4]、txamp[4]。 */
+static void en7528_gphy_cal(struct en7528_gphy_ctx *c, int pa, bool rext, struct en7528_cal_res *res,
+			    int *rext_code, u8 *rext_st)
+{
+	static const u16 dc_zcal[4] = { 0x0000, 0x1000, 0x0100, 0x0010 };
+	static const u16 dd_sel[4] = { 0x1000, 0x0100, 0x0010, 0x0001 };
+	static const u16 off_reg[4] = { 0x172, 0x172, 0x173, 0x173 };
+	static const u8 off_shift[4] = { 8, 0, 8, 0 };
+	static const u16 amp_reg[4] = { 0x012, 0x017, 0x019, 0x021 };
+	static const u16 amp_reg100[4] = { 0x016, 0x018, 0x020, 0x022 };
+	static const u8 amp_shift[4] = { 10, 8, 8, 8 };
+	struct en7528_field f;
+	u16 bmcr, r145, rt, hi;
+	int p, code;
+	u8 st;
+
+	en7528_wr(c, pa, EN7528_GPHY_PAGE, 0);
+	bmcr = en7528_rd(c, pa, MII_BMCR);
+	en7528_wr(c, pa, MII_BMCR, BMCR_SPEED1000 | BMCR_FULLDPLX);
+	en7528_mwr(c, pa, EN7528_MMD_VEND2, 0x100, 0xc000);
+	r145 = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x145);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x145, 0x1010);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x185, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0fb, 0x0100);
+
+	if (rext)
+		*rext_st = en7528_gphy_rext(c, rext_code, true);
+
+	/* R45：DAC 码扫在公共 PHY 的 0xe0[5:0]，结果按表换算后写进本 PHY 的 0x174/0x175 */
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, 0x1100);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dc, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0e1, 0x0000);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0db, 0x1100);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0dc, 0x0000);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e1, 0x0000);
+	for (p = 0; p < 4; p++) {
+		hi = en7528_mrd(c, c->common, EN7528_MMD_VEND1, 0x0e0) & 0xffc0;
+		en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e0, hi | 0x20);	/* 原厂先写初值、再选对 */
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, p == 0 ? 0x1101 : 0x1100);
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dc, dc_zcal[p]);
+		code = 0x20;
+		st = en7528_cal_sweep(c, &code, 0x00, 0x3f, 20, en7528_write_e0, &hi);
+		if (st == EN7528_CAL_SATURATION)
+			code = 0x20;
+		code = st == EN7528_CAL_ERROR ? 0x20 : en7528_zcal_to_r45[code & 0x3f];
+		res->code[p] = code;
+		res->st[p] = st;
+		rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, p < 2 ? 0x174 : 0x175);
+		if (p % 2 == 0)
+			rt = (rt & 0x80ff) | (code << 8) | 0x8000;
+		else
+			rt = (rt & 0xff80) | code | 0x0080;
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, p < 2 ? 0x174 : 0x175, rt);
+	}
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, 0x0000);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0db, 0x0000);
+
+	/* TX offset */
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, 0x0100);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dc, 0x0001);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0db, 0x0100);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0dc, 0x0001);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x096, 0x8000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x03e, 0xf808);
+	for (p = 0; p < 4; p++) {
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dd, dd_sel[p]);
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x17d + p, 0x8000);
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x181 + p, 0x8000);
+		f.addr = pa;
+		f.reg = off_reg[p];
+		f.shift = off_shift[p];
+		f.base = en7528_mrd(c, pa, EN7528_MMD_VEND1, f.reg) & ~(0x3f << f.shift);
+		code = 0;
+		st = en7528_cal_sweep(c, &code, -31, 31, 20, en7528_write_offset, &f);
+		if (st == EN7528_CAL_ERROR) {
+			en7528_mwr(c, pa, EN7528_MMD_VEND1, f.reg, f.base);
+			code = 0;
+		}
+		res->code[4 + p] = code >= 0 ? code : (0x20 | -code);
+		res->st[4 + p] = st;
+	}
+	for (p = 0; p < 8; p++)
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x17d + p, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dc, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x03e, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dd, 0x0000);
+
+	/* TX amp：翻转码 amp 之后，GBE = amp + 14、TST = amp + 14、HBT = amp + 3（第一、二个 GPHY 的 A/B 对）或 + 2、TBT = amp + 3（第四个 GPHY 的 A 对为 − 5） */
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x05c, 0x6666);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, 0x1100);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dc, 0x0001);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0e1, 0x0000);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0db, 0x1100);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0dc, 0x0001);
+	en7528_mwr(c, c->common, EN7528_MMD_VEND1, 0x0e1, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x03e, 0xf808);
+	for (p = 0; p < 4; p++) {
+		int idx = pa - c->common;
+		u8 sh = amp_shift[p];
+		int v;
+
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dd, dd_sel[p]);
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x17d + p, 0x80f0);
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x181 + p, 0x80f0);
+		f.addr = pa;
+		f.reg = amp_reg[p];
+		f.shift = sh;
+		f.base = en7528_mrd(c, pa, EN7528_MMD_VEND1, f.reg) & ~(0x3f << sh);
+		code = 0x20;
+		st = en7528_cal_sweep(c, &code, 0x00, 0x3f, 100, en7528_write_field, &f);
+		if (st == EN7528_CAL_ERROR) {
+			en7528_mwr(c, pa, EN7528_MMD_VEND1, f.reg, f.base | (0x20 << sh));
+			res->code[8 + p] = 0x20;
+			res->st[8 + p] = st;
+			break;		/* 原厂出错后不再做后面的线对 */
+		}
+		if (st == EN7528_CAL_FINISH) {
+			rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, f.reg) & 0x00ff;
+			en7528_mwr(c, pa, EN7528_MMD_VEND1, f.reg, rt | ((code + 14) << sh));
+		} else {
+			code = 0x20;	/* 饱和：主寄存器高字段留在上下限 */
+		}
+		res->code[8 + p] = code;
+		res->st[8 + p] = st;
+		rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, amp_reg100[p]) & 0xffc0;
+		v = code + 14;
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, amp_reg100[p],
+			   rt | ((st == EN7528_CAL_SATURATION || !v) ? 0x10 : v));
+		rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, amp_reg100[p]) & 0x00ff;
+		v = code + ((p < 2 && idx < 2) ? 3 : 2);
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, amp_reg100[p],
+			   rt | (((st == EN7528_CAL_SATURATION || !v) ? 0x4 : v) << sh));
+		rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, f.reg) & 0xffc0;
+		v = (idx == 3 && p == 0) ? code - 5 : code + 3;
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, f.reg,
+			   rt | ((st == EN7528_CAL_SATURATION || !v) ? 0x10 : v));
+	}
+	for (p = 0; p < 8; p++)
+		en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x17d + p, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0db, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dc, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x03e, 0xc000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x0dd, 0x0000);
+
+	/* RX offset：硬件校准，0x39 bit13 打一个脉冲 */
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x096, 0x8000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x037, 0x0033);
+	rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x039);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x039, rt & 0xb7ff);
+	rt = en7528_mrd(c, pa, EN7528_MMD_VEND2, 0x107);
+	en7528_mwr(c, pa, EN7528_MMD_VEND2, 0x107, rt & 0xefff);
+	rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x171);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x171, rt | 0x0180);
+	rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x039);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x039, rt | 0x2000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x039, rt & 0xdfff);
+	mdelay(10);
+	rt = en7528_mrd(c, pa, EN7528_MMD_VEND1, 0x171);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x171, rt & 0xfe7f);
+
+	/* 原厂只恢复 BMCR、1f.0x100 与 0x145；0x185、0x0fb、0x05c、0x096、0x037、0x039、全局 1f.0x107 以及公共 PHY 的 0x0db = 0x1100、0x0dc = 0x0001 都照原厂留着（build/research/gphy-cal/vendor-re.md §4.6，公共 PHY 上这两位的影响未知） */
+	en7528_wr(c, pa, MII_BMCR, bmcr);
+	en7528_mwr(c, pa, EN7528_MMD_VEND2, 0x100, 0x0000);
+	en7528_mwr(c, pa, EN7528_MMD_VEND1, 0x145, r145);
+	en7528_wr(c, pa, MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART);
+}
+
+/* 每个结果后面的标记：正常翻转不标，S 饱和，E 出错，- 没做 */
+static const char *en7528_cal_flag(u8 st)
+{
+	switch (st) {
+	case EN7528_CAL_FINISH:
+		return "";
+	case EN7528_CAL_SATURATION:
+		return "S";
+	case EN7528_CAL_ERROR:
+		return "E";
+	default:
+		return "-";
+	}
+}
+
+/*
+ * 对 ports 里的 GPHY 做全套（917 的 en7528_gphy_init_all），调用方已暂停交换芯片的 PHY 自动轮询。
+ * 精简结果追加进 buf（gphysetup 的一段）：“ cal=ok|sat|err rext=0x<码> ms=<耗时>”，sat/err 是有码饱和或比较器出错（逐码见 gphycal）；MDIO 出错时是 “ cal=mdio<错误码> ms=<耗时>”，从出错那一口起都没做完；没做时是 “ cal=skip-xtal” 或 “ cal=skip-nophy9”。
+ * 逐口结果写进 env gphycal，每口一段与 917 的内核日志行（“GPHY <PHY> calibrated: r45 … txoff … txamp …”）逐项对应，便于与原厂开机日志、Linux 侧 917 的结果比对：
+ *   xtal=0x<SCU 0x174> rext=<码><标记> | <PHY> r45 <4 码> txoff <4 码> txamp <4 码> | … | ms=<耗时>
+ * 码后的标记见 en7528_cal_flag；MDIO 出错时在 ms 之前多一段 “mdio=<错误码>@<PHY>”。
+ * 返回值见 enum en7528_cal_outcome；两种 SKIP 什么都没动（同时给了 rext 时照做），其余动过 PHY（不再单独做 rext）。
+ */
+static enum en7528_cal_outcome en7528_gphy_cal_all(struct udevice *mdio, u32 ports, char *buf, size_t len)
+{
+	struct en7528_gphy_ctx c = {
+		.mdio = mdio,
+		.common = EN7528_GPHY_CAL,
+	};
+	struct en7528_cal_res res;
+	u32 xtal = en7528_scu_xtal();
+	ulong t0 = get_timer(0), ms;
+	int pa, a, k, n, rext = 0;
+	u8 rext_st = 0, worst = EN7528_CAL_FINISH;
+	char env[400];
+
+	n = scnprintf(env, sizeof(env), "xtal=0x%08x", xtal);
+	if (en7528_xtal_coclock(xtal)) {
+		scnprintf(buf, len, " cal=skip-xtal");
+		env_set("gphycal", env);
+		return EN7528_CAL_OUT_SKIP_XTAL;
+	}
+	if (!(ports & BIT(c.common))) {
+		scnprintf(buf, len, " cal=skip-nophy%d", c.common);
+		env_set("gphycal", env);
+		return EN7528_CAL_OUT_SKIP_NOPHY;
+	}
+
+	for (pa = c.common; pa <= EN7528_GPHY_LAST && !c.err; pa++) {
+		u16 v;
+
+		if (!(ports & BIT(pa)))
+			continue;
+		memset(&res, 0, sizeof(res));
+		en7528_wr(&c, pa, EN7528_GPHY_PAGE, 0);
+		en7528_wr(&c, pa, MII_BMCR, BMCR_RESET);
+		udelay(100);
+		/* 原厂每次都把表写给全部 GPHY；表与校准重叠的只有 0x03e，所以重放之后各口 0x03e 的终值也与原厂相同（原厂开机后段若执行了 tce setPowerSaving off，0x03e、0x05c 会再被改写，未证实） */
+		for (a = EN7528_GPHY_FIRST; a <= EN7528_GPHY_LAST; a++)
+			if (ports & BIT(a))
+				en7528_gphy_cfg_load(&c, a);
+		v = en7528_rd(&c, pa, MII_BMCR);
+		en7528_wr(&c, pa, MII_BMCR, v | BMCR_ANENABLE | BMCR_ANRESTART);
+		en7528_gphy_cal(&c, pa, pa == c.common, &res, &rext, &rext_st);
+
+		if (c.err) {
+			n += scnprintf(env + n, sizeof(env) - n, " | mdio=%d@%d", c.err, pa);
+			break;
+		}
+		if (pa == c.common) {
+			n += scnprintf(env + n, sizeof(env) - n, " rext=%02x%s", rext, en7528_cal_flag(rext_st));
+			worst = min(worst, rext_st);
+		}
+		n += scnprintf(env + n, sizeof(env) - n, " | %d", pa);
+		for (k = 0; k < 12; k++) {
+			n += scnprintf(env + n, sizeof(env) - n, "%s %02x%s",
+				       k == 0 ? " r45" : k == 4 ? " txoff" : k == 8 ? " txamp" : "",
+				       res.code[k], en7528_cal_flag(res.st[k]));
+			worst = min(worst, res.st[k]);
+		}
+	}
+	ms = get_timer(t0);
+	n += scnprintf(env + n, sizeof(env) - n, " | ms=%lu", ms);
+	env_set("gphycal", env);
+
+	if (c.err) {
+		scnprintf(buf, len, " cal=mdio%d ms=%lu", c.err, ms);
+		return EN7528_CAL_OUT_MDIO;
+	}
+	scnprintf(buf, len, " cal=%s rext=0x%02x ms=%lu", worst == EN7528_CAL_FINISH ? "ok" :
+		  worst == EN7528_CAL_SATURATION ? "sat" : "err", rext, ms);
+	return worst == EN7528_CAL_FINISH ? EN7528_CAL_OUT_OK : EN7528_CAL_OUT_FLAWED;
+}
+
+/*
+ * 对 ports 里的 GPHY 做 flags 里的几步，顺序是 CAL、REXT、ADV100（EN7528_GPHY_SETUP_*：CAL 是原厂全套，已含 Rext，动过 PHY 时不再单独做 REXT；REXT 只在 PHY 9 上做；ADV100 是 CTRL1000 = 0 再重启自协商），把做了什么写进 buf（cal 的写法见 en7528_gphy_cal_all；rext=0x.. 是翻转结束的码，sat 是饱和、按复位值写回，errN 是 MDIO 或比较器出错）。
+ * 带 CAL_FALLBACK 时，全套因 40 MHz 共时钟跳过就在控制台打一行原因与可选做法，改做 REXT|ADV100，buf 成为 “… cal=skip-xtal rext=0x.. adv100”。
+ * 返回真表示要做的几步都正常做完（全套 cal=ok、Rext 正常翻转）；ADV100 的写入不查错，同原来。
+ */
+static bool en7528_gphy_apply(struct airoha_eth *eth, struct udevice *mdio, u32 ports, int flags, char *buf, size_t len)
+{
+	bool ok = true, touched = false;
 	int addr, code, st, n;
 	u32 poll;
 
 	poll = en7528_poll_pause(eth);
-	n = snprintf(buf, len, "ports=0x%x", ports);
-	if ((flags & EN7528_GPHY_SETUP_REXT) && (ports & BIT(EN7528_GPHY_CAL))) {
-		st = en7528_gphy_rext(mdio, &code);
-		if (st < 0)
-			n += snprintf(buf + n, len - n, " rext=err%d", st);
-		else if (st)
-			n += snprintf(buf + n, len - n, " rext=sat");
+	n = scnprintf(buf, len, "ports=0x%x", ports);
+	if (flags & EN7528_GPHY_SETUP_CAL) {
+		enum en7528_cal_outcome out = en7528_gphy_cal_all(mdio, ports, buf + n, len - n);
+
+		n = strlen(buf);
+		ok = out == EN7528_CAL_OUT_OK;
+		touched = out != EN7528_CAL_OUT_SKIP_XTAL && out != EN7528_CAL_OUT_SKIP_NOPHY;
+		if (out == EN7528_CAL_OUT_SKIP_XTAL && (flags & EN7528_GPHY_SETUP_CAL_FALLBACK)) {
+			u32 xtal = en7528_scu_xtal();
+
+			printf("gphy: chip SCU 0x174 = 0x%08x selects the 40 MHz co-clock (bits 19:18 = %u); its vendor PLL sequence is not ported, so the vendor GPHY init and calibration is skipped and U-Boot falls back to Rext + 10/100 only. To choose this explicitly: CONFIG_EN7528_GPHY_ENTRY_CAL=n, or at run time: gphy setup rext adv100\n",
+			       xtal, (xtal >> 18) & 0x3);
+			flags |= EN7528_GPHY_SETUP_REXT | EN7528_GPHY_SETUP_ADV100;
+		}
+	}
+	if ((flags & EN7528_GPHY_SETUP_REXT) && !touched && (ports & BIT(EN7528_GPHY_CAL))) {
+		struct en7528_gphy_ctx c = {
+			.mdio = mdio,
+			.common = EN7528_GPHY_CAL,
+		};
+
+		st = en7528_gphy_rext_alone(&c, &code);
+		/* 比较器没给完成位记成 -ETIMEDOUT，与 MDIO 超时同一写法 */
+		if (c.err || st == EN7528_CAL_ERROR)
+			n += scnprintf(buf + n, len - n, " rext=err%d", c.err ?: -ETIMEDOUT);
+		else if (st == EN7528_CAL_SATURATION)
+			n += scnprintf(buf + n, len - n, " rext=sat");
 		else
-			n += snprintf(buf + n, len - n, " rext=0x%02x", code);
+			n += scnprintf(buf + n, len - n, " rext=0x%02x", code);
+		if (c.err || st != EN7528_CAL_FINISH)
+			ok = false;
 	}
 	if (flags & EN7528_GPHY_SETUP_ADV100) {
 		for (addr = EN7528_GPHY_FIRST; addr <= EN7528_GPHY_LAST; addr++) {
@@ -1830,41 +2314,48 @@ static void en7528_gphy_apply(struct airoha_eth *eth, struct udevice *mdio, u32 
 			en7528_gphy_wr(mdio, addr, MII_CTRL1000, 0);
 			en7528_gphy_wr(mdio, addr, MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART);
 		}
-		snprintf(buf + n, len - n, " adv100");
+		scnprintf(buf + n, len - n, " adv100");
 	}
 	for (addr = EN7528_GPHY_FIRST; addr <= EN7528_GPHY_LAST; addr++)
 		if (ports & BIT(addr))
 			en7528_gphy_wr(mdio, addr, EN7528_GPHY_PAGE, 0);
 	en7528_poll_resume(eth, poll);
+	return ok;
 }
 
-/* U-Boot 入口：GPHY 还在复位缺省态时照 tcboot 设好。做了什么记进运行期变量 gphysetup（只在内存里），网络启动脚本经 netconsole 打出来 */
+/* U-Boot 入口：GPHY 还在复位缺省态时设好，缺省照原厂内核做全套，CONFIG_EN7528_GPHY_ENTRY_CAL=n 时照 tcboot 只做 Rext、只通告百兆（取舍与判据见本段开头的说明）。做了什么记进运行期变量 gphysetup（只在内存里），网络启动脚本经 netconsole 打出来，没有正常做完时另在控制台打一行；不动时记 “kept rext=<0x0e0>/<0x115>”，没认出公共 PHY 时记 “ports=… nophy9” */
 static void en7528_gphy_init(struct airoha_eth *eth)
 {
+	const int flags = IS_ENABLED(CONFIG_EN7528_GPHY_ENTRY_CAL) ?
+			  EN7528_GPHY_SETUP_CAL | EN7528_GPHY_SETUP_CAL_FALLBACK :
+			  EN7528_GPHY_SETUP_REXT | EN7528_GPHY_SETUP_ADV100;
 	struct udevice *mdio = eth->switch_mdio_dev;
-	u32 ports;
-	int addr, c1000;
-	bool dflt = false;
-	char buf[64];
+	int e0, r115;
+	u32 ports, poll;
+	char buf[96];
 
 	if (!mdio)
 		return;
 	ports = en7528_gphy_ports(mdio);
 	if (!ports)
 		return;
-	for (addr = EN7528_GPHY_FIRST; addr <= EN7528_GPHY_LAST; addr++) {
-		if (!(ports & BIT(addr)))
-			continue;
-		en7528_gphy_wr(mdio, addr, EN7528_GPHY_PAGE, 0);
-		c1000 = en7528_gphy_rd(mdio, addr, MII_CTRL1000);
-		if (c1000 < 0 || (c1000 & (ADVERTISE_1000FULL | ADVERTISE_1000HALF)))
-			dflt = true;
-	}
-	if (!dflt) {
-		env_set("gphysetup", "kept");
+	if (!(ports & BIT(EN7528_GPHY_CAL))) {
+		snprintf(buf, sizeof(buf), "ports=0x%x nophy%d", ports, EN7528_GPHY_CAL);
+		env_set("gphysetup", buf);
 		return;
 	}
-	en7528_gphy_apply(eth, mdio, ports, EN7528_GPHY_SETUP_REXT | EN7528_GPHY_SETUP_ADV100, buf, sizeof(buf));
+	poll = en7528_poll_pause(eth);
+	e0 = en7528_mmd_rd(mdio, EN7528_GPHY_CAL, EN7528_MMD_VEND1, 0x0e0);
+	r115 = en7528_mmd_rd(mdio, EN7528_GPHY_CAL, EN7528_MMD_VEND2, 0x115);
+	en7528_poll_resume(eth, poll);
+	if (e0 >= 0 && r115 >= 0 && (e0 != EN7528_REXT_RESET_E0 || r115 != EN7528_REXT_RESET_115)) {
+		snprintf(buf, sizeof(buf), "kept rext=%04x/%04x", e0, r115);
+		env_set("gphysetup", buf);
+		return;
+	}
+	/* 没有正常做完时在控制台打一行，不拦启动：网络一级照常试，回显里也有同一行 */
+	if (!en7528_gphy_apply(eth, mdio, ports, flags, buf, sizeof(buf)))
+		printf("gphy: GPHY setup at U-Boot entry did not complete cleanly: %s\n", buf);
 	env_set("gphysetup", buf);
 }
 
@@ -2520,7 +3011,7 @@ static int do_gphy(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]
 {
 	struct airoha_eth *eth;
 	struct udevice *dev, *mdio;
-	char buf[64];
+	char buf[96];
 	int flags = 0, i;
 
 	if (argc < 2)
@@ -2557,7 +3048,9 @@ static int do_gphy(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]
 	}
 	if (!strcmp(argv[1], "setup") && argc >= 3) {
 		for (i = 2; i < argc; i++) {
-			if (!strcmp(argv[i], "rext"))
+			if (!strcmp(argv[i], "cal"))
+				flags |= EN7528_GPHY_SETUP_CAL;
+			else if (!strcmp(argv[i], "rext"))
 				flags |= EN7528_GPHY_SETUP_REXT;
 			else if (!strcmp(argv[i], "adv100"))
 				flags |= EN7528_GPHY_SETUP_ADV100;
@@ -2567,13 +3060,15 @@ static int do_gphy(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]
 		en7528_gphy_apply(eth, mdio, en7528_gphy_ports(mdio), flags, buf, sizeof(buf));
 		printf("gphy setup: %s\n", buf);
 		env_set("gphysetup", buf);
+		if (flags & EN7528_GPHY_SETUP_CAL)
+			printf("gphy cal: %s\n", env_get("gphycal") ?: "");
 		return CMD_RET_SUCCESS;
 	}
 	return CMD_RET_USAGE;
 }
 
-U_BOOT_CMD(gphy, 4, 0, do_gphy, "EN7528 internal GPHY test hooks",
+U_BOOT_CMD(gphy, 5, 0, do_gphy, "EN7528 internal GPHY test hooks",
 	   "dump - print PHY 9-12 id/page/BMCR/BMSR/CTRL1000/STAT1000, switch port PMSR and the PHY 9 Rext trim (also into env gphyregs)\n"
 	   "gphy reset quick|hold - stop the network device, pulse the switch (GSW) reset, quick like tcboot before it jumps to U-Boot, hold like the vendor kernel, then redo the switch setup; the next use of the network (a network command, or the next line of output when stdout includes nc) restarts the device and waits for the link\n"
-	   "gphy setup [rext] [adv100] - Rext trim on PHY 9 and/or advertise only 10/100 and restart autoneg (env gphysetup)");
+	   "gphy setup [cal] [rext] [adv100] - in this order: cal = vendor tcPhyInit on PHY 9-12 (BMCR reset, config table, autoneg on, Rext/R45/TX offset/TX amp/RX offset calibration; per-PHY codes into env gphycal, includes rext), Rext trim on PHY 9, advertise only 10/100 and restart autoneg (env gphysetup)");
 #endif

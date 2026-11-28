@@ -134,6 +134,21 @@ config AIROHA_ETH
 	  This Driver support Airoha Ethernet QDMA Driver
 	  Say Y to enable support for the Airoha Ethernet QDMA.
 
+config EN7528_GPHY_ENTRY_CAL
+	bool "EN7528: initialise and calibrate the internal GPHYs like the vendor kernel"
+	depends on AIROHA_ETH && SOC_EN7528
+	default y
+	help
+	  U-Boot 入口发现 EN7528 内置 GPHY（交换芯片 MDIO 地址 9–12）还在复位缺省态时怎样设它。tcboot 跳进 U-Boot 之前打一次交换芯片复位脉冲，之后 GPHY 就在缺省态：通告千兆，但没有配置表与片上校准，千兆建链不稳（GS2107 实测：缺省态 10 轮里 5 轮超过 4 s，另一次 10 轮里 3 轮回报没发出、发出的 7 轮里 4 轮取文件失败；只补 Rext、照样通告千兆，10 轮里 4 s 内接通只有 4 轮）。
+
+	  y（缺省）：照原厂内核 eth_ephy.ko 的 tcPhyInit 做全套——逐个 PHY 的 BMCR 软复位、配置表、Rext/R45/TX offset/TX amp/RX offset 片上校准，通告千兆，U-Boot 段的网络用千兆。全套本身约 0.76 s（GS2107 实测 744–771 ms）。chip SCU 0x174[19:18] 为 1 或 3（40 MHz 共时钟）的板子原厂另有一段 PLL 序列，没有移植：遇到时在控制台打一行原因，回落到 n 的做法。
+
+	  n：照 tcboot 只在 PHY 9 上做 Rext、四口只通告 10/100，U-Boot 段只用百兆；不做全套时千兆建链不稳，所以这种做法只通告百兆。
+
+	  取舍（GS2107 实测）：不用网络的启动，n 省下约 0.76 s。紧接着用网络时，从入口算到链路接通，y 是 0.76 s 加 2.26–2.43 s，约 3.0–3.2 s，n 是 2.77–2.88 s；入口与网络一级之间还有 usb start 等步骤，链路在这段时间里建好，实际启动里网络一级只再等 143 ms（n 是 254 ms）。千兆下 U-Boot 段的 TFTP 吞吐约是百兆的 1.75 倍（8 MiB 844 ms 对 1480 ms），15 MB 的自救 FIT 约省 1.2 s。
+
+	  两种做法都只在 GPHY 还在复位缺省态时动手（看 PHY 9 的 Rext 寄存器），已经设过的不动；没有正常做完时在控制台打一行 gphysetup 的内容。运行期可用 gphy setup cal|rext|adv100 试另一种。Linux 复位交换芯片之后自己再设一遍，不受这里影响。
+
 config ALTERA_TSE
 	bool "Altera Triple-Speed Ethernet MAC support"
 	select PHYLIB
