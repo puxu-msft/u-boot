@@ -64,7 +64,6 @@
 			reg = <0x0 0x10d0f000 0x0 0x40000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			bootph-all;
 
 			/*
 			 * 板载 SPI NAND（HYF2GQ4UAACAE，256 MiB）。先只走单线：没写 spi-rx-bus-width / spi-tx-bus-width，
@@ -79,21 +78,21 @@
 		};
 
 		/*
-		 * 两颗 LSP1 看门狗：原厂系统交接前都在跑（16 秒），U-Boot 接手后各自 30 秒并周期喂狗。
+		 * 两颗 LSP1 看门狗：原厂系统交接前都在跑（16 秒），U-Boot 接手后各自 60 秒（计数上限 0xffff 即 64 秒）并周期喂狗。
 		 * clock-frequency 是计数速率 1024 Hz（原厂内核打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”）。
 		 */
 		wdt0: watchdog@14f09000 {
 			compatible = "zte,lsp1-watchdog";
 			reg = <0x0 0x14f09000 0x0 0x1000>;
 			clock-frequency = <1024>;
-			timeout-sec = <30>;
+			timeout-sec = <60>;
 		};
 
 		wdt1: watchdog@14f0a000 {
 			compatible = "zte,lsp1-watchdog";
 			reg = <0x0 0x14f0a000 0x0 0x1000>;
 			clock-frequency = <1024>;
-			timeout-sec = <30>;
+			timeout-sec = <60>;
 		};
 	};
 };
