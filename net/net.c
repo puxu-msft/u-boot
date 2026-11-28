@@ -176,10 +176,8 @@ static uchar net_pkt_buf[(PKTBUFSRX+1) * PKTSIZE_ALIGN + PKTALIGN];
 static rxhand_f *udp_packet_handler;
 /* Current ARP RX packet handler */
 static rxhand_f *arp_packet_handler;
-#ifdef CONFIG_CMD_TFTPPUT
 /* Current ICMP rx handler */
 static rxhand_icmp_f *packet_icmp_handler;
-#endif
 /* Current timeout handler */
 static thand_f *time_handler;
 /* Time base value */
@@ -372,6 +370,7 @@ static void net_clear_handlers(void)
 {
 	net_set_udp_handler(NULL);
 	net_set_arp_handler(NULL);
+	net_set_icmp_handler(NULL);
 	net_set_timeout_handler(0, NULL);
 }
 
@@ -713,11 +712,9 @@ done:
 #ifdef CONFIG_USB_KEYBOARD
 	net_busy_flag = 0;
 #endif
-#ifdef CONFIG_CMD_TFTPPUT
 	/* Clear out the handlers */
 	net_set_udp_handler(NULL);
 	net_set_icmp_handler(NULL);
-#endif
 	net_set_state(prev_net_state);
 
 #if defined(CONFIG_CMD_PCAP)
@@ -827,12 +824,10 @@ void net_set_arp_handler(rxhand_f *f)
 		arp_packet_handler = f;
 }
 
-#ifdef CONFIG_CMD_TFTPPUT
 void net_set_icmp_handler(rxhand_icmp_f *f)
 {
 	packet_icmp_handler = f;
 }
-#endif
 
 void net_set_timeout_handler(ulong iv, thand_f *f)
 {
@@ -1140,9 +1135,37 @@ static inline struct ip_udp_hdr *net_defragment(struct ip_udp_hdr *ip,
 }
 #endif
 
+/*
+ * ICMP 目的不可达（RFC 792）引用了出错的原报文：它的 IP 头连同随后至少 8 字节。只在引用的是本机发出的 UDP 报文时交给当前协议的
+ * ICMP 处理函数，传原报文的目的地址与两个端口，由协议判断说的是不是它自己这条连接（TFTP 据此在服务器端口不可达时立即放弃，
+ * 不等满重传超时）。ICMP 校验和不对、引用不全或是分片的后段时不交。icmp_len 是 ICMP 报文（头连同数据）的字节数。
+ */
+static void receive_icmp_unreach(struct icmp_hdr *icmph, int icmp_len)
+{
+	struct ip_hdr *orig = (struct ip_hdr *)((uchar *)icmph + ICMP_HDR_SIZE);
+	uchar *udp;
+	int hlen;
+
+	if (!packet_icmp_handler ||
+	    icmp_len < (int)(ICMP_HDR_SIZE + IP_HDR_SIZE + 8) ||
+	    !ip_checksum_ok(icmph, icmp_len))
+		return;
+	hlen = (orig->ip_hl_v & 0x0f) * 4;
+	if ((orig->ip_hl_v & 0xf0) != 0x40 || hlen < (int)IP_HDR_SIZE ||
+	    orig->ip_p != IPPROTO_UDP || (ntohs(orig->ip_off) & IP_OFFS) ||
+	    icmp_len < (int)ICMP_HDR_SIZE + hlen + 8 ||
+	    net_read_ip(&orig->ip_src).s_addr != net_ip.s_addr)
+		return;
+	udp = (uchar *)orig + hlen;
+	packet_icmp_handler(ICMP_NOT_REACH, icmph->code, (udp[2] << 8) | udp[3],
+			    net_read_ip(&orig->ip_dst), (udp[0] << 8) | udp[1],
+			    (uchar *)orig, icmp_len - ICMP_HDR_SIZE);
+}
+
 /**
- * Receive an ICMP packet. We deal with REDIRECT and PING here, and silently
- * drop others.
+ * Receive an ICMP packet. We deal with REDIRECT and PING here, pass
+ * destination-unreachable errors about our UDP datagrams to the protocol's
+ * ICMP handler, and silently drop others.
  *
  * @parma ip	IP packet containing the ICMP
  */
@@ -1162,13 +1185,8 @@ static void receive_icmp(struct ip_udp_hdr *ip, int len,
 #if defined(CONFIG_CMD_PING)
 		ping_receive(et, ip, len);
 #endif
-#ifdef CONFIG_CMD_TFTPPUT
-		if (packet_icmp_handler)
-			packet_icmp_handler(icmph->type, icmph->code,
-					    ntohs(ip->udp_dst), src_ip,
-					    ntohs(ip->udp_src), icmph->un.data,
-					    ntohs(ip->udp_len));
-#endif
+		if (icmph->type == ICMP_NOT_REACH)
+			receive_icmp_unreach(icmph, len - IP_HDR_SIZE);
 		break;
 	}
 }

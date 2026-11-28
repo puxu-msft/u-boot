@@ -48,13 +48,14 @@ typedef void rxhand_f(uchar *pkt, unsigned int dport,
 
 /**
  * An incoming ICMP packet handler.
- * @param type	ICMP type
+ * 只在收到 ICMP 目的不可达、且它引用的原报文是本机发出的 UDP 报文时调用（net.c 的 receive_icmp_unreach）。
+ * @param type	ICMP type（ICMP_NOT_REACH）
  * @param code	ICMP code
- * @param dport	destination UDP port
- * @param sip	source IP address
- * @param sport	source UDP port
- * @param pkt	pointer to the ICMP packet data
- * @param len	packet length
+ * @param dport	原报文的 UDP 目的端口
+ * @param sip	原报文的目的 IP 地址（本机当时发往的对端；发 ICMP 的可能是路上的路由器）
+ * @param sport	原报文的 UDP 源端口（本机的端口）
+ * @param pkt	ICMP 里引用的原报文，从它的 IP 头起
+ * @param len	引用的字节数
  */
 typedef void rxhand_icmp_f(unsigned type, unsigned int code, unsigned int dport,
 			   struct in_addr sip, unsigned int sport, uchar *pkt,

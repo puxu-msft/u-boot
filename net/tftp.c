@@ -443,17 +443,39 @@ static void tftp_send(void)
 		net_set_state(NETLOOP_FAIL);
 }
 
-#ifdef CMD_TFTPPUT
+/*
+ * ICMP 目的不可达里表示“到不了对方的端口”的代码：协议、端口不可达（2、3），目的网络或主机未知、源主机被隔离（6–8），管理性禁止
+ * （9、10、13，防火墙 REJECT 常回这几种），优先级违规与截止（14、15）——即 Linux 对已连接的 UDP 套接字报为硬错误的那些
+ * （net/ipv4/icmp.c 的 icmp_err_convert[] 里 fatal 为 1 的）。网络、主机不可达与源路由失败（0、1、5）按 RFC 1122 3.2.2.1 只是提示
+ * （可能是路由的瞬时状态），需要分片（4）与按服务类型不可达（11、12）也不当真，这几种仍等重传超时。
+ */
+#define TFTP_ICMP_UNREACH_HARD	((1u << 2) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8) | \
+				 (1u << 9) | (1u << 10) | (1u << 13) | (1u << 14) | (1u << 15))
+
+/*
+ * 服务器端口不可达（69 端口没有 tftpd、防火墙 REJECT、传输中途服务器那一头的进程没了）：引用的原报文正是本次传输发出的
+ * （发往 tftp_remote_ip:tftp_remote_port、发自 tftp_our_port，请求阶段远端端口是 69，收到第一个数据块后是服务器选的端口）时，
+ * 与重传次数用尽一样处理（restart，是否从头再来由 netretry 定，netretry=no 时这次 tftpboot 立即失败），不再等满
+ * tftptimeout × (tftptimeoutcountmax + 1)。说的是别的连接的（网络控制台发往 6666 端口的数据报、上一次传输残留的）一概不管。
+ */
 static void icmp_handler(unsigned type, unsigned code, unsigned dest,
 			 struct in_addr sip, unsigned src, uchar *pkt,
 			 unsigned len)
 {
-	if (type == ICMP_NOT_REACH && code == ICMP_NOT_REACH_PORT) {
-		/* Oh dear the other end has gone away */
-		restart("TFTP server died");
-	}
+	char msg[96];
+
+	if (type != ICMP_NOT_REACH || code > 15 ||
+	    !(TFTP_ICMP_UNREACH_HARD & (1u << code)))
+		return;
+	if ((IS_ENABLED(CONFIG_IPV6) && use_ip6) ||
+	    sip.s_addr != tftp_remote_ip.s_addr ||
+	    src != (unsigned)tftp_our_port || dest != (unsigned)tftp_remote_port)
+		return;
+	snprintf(msg, sizeof(msg),
+		 "TFTP server %pI4 port %u unreachable (ICMP type %u code %u)",
+		 &sip, dest, type, code);
+	restart(msg);
 }
-#endif
 
 static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 			 unsigned src, unsigned len)
@@ -917,9 +939,7 @@ void tftp_start(enum proto_t protocol)
 
 	net_set_timeout_handler(timeout_ms, tftp_timeout_handler);
 	net_set_udp_handler(tftp_handler);
-#ifdef CMD_TFTPPUT
 	net_set_icmp_handler(icmp_handler);
-#endif
 	tftp_remote_port = WELL_KNOWN_PORT;
 	timeout_count = 0;
 	/* Use a pseudo-random port unless a specific port is set */
