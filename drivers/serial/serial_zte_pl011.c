@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * 中兴微 ZX2791xx 的 UART 驱动（PL011 子集，ZX 寄存器布局）。布局与核对状态见 serial_zte_pl011.h。
+ *
+ * 设备树属性：
+ *   reg              寄存器基址（原厂 DT：0x10d0d000）
+ *   clock-frequency  UART 输入时钟，用来算波特率除数；skip-init 时不用
+ *   clocks           可选，给了就用 clk 框架取频率（优先于 clock-frequency）
+ *   skip-init        不动串口配置（波特率、使能位都保持上一级设好的）：内存加载验收时 U-Boot 是被原厂 Linux 交接进来的，
+ *                    串口已是 115200 8N1，原厂 DT 又没有给出这颗 UART 的输入时钟，保持原样最稳
+ */
+
+#include <asm/global_data.h>
+#include <dm.h>
+#include <clk.h>
+#include <errno.h>
+#include <serial.h>
+#include <asm/io.h>
+#include <dm/device_compat.h>
+#include <linux/err.h>
+#include "serial_zte_pl011.h"
+
+DECLARE_GLOBAL_DATA_PTR;
+
+struct zte_pl011_plat {
+	void __iomem *base;
+	u32 clock;
+	bool skip_init;
+};
+
+static inline u32 zx_uart_rd(void __iomem *base, unsigned int reg)
+{
+	return readl(base + reg);
+}
+
+static inline void zx_uart_wr(void __iomem *base, unsigned int reg, u32 val)
+{
+	writel(val, base + reg);
+}
+
+static void zx_uart_hw_setup(void __iomem *base, u32 clock, u32 baud)
+{
+	u32 ibrd, fbrd;
+
+	/* 先关掉再改：与 pl01x 驱动同序 */
+	zx_uart_wr(base, ZX_UART_CR, 0);
+	if (zx_uart_divisors(clock, baud, &ibrd, &fbrd)) {
+		zx_uart_wr(base, ZX_UART_IBRD, ibrd);
+		zx_uart_wr(base, ZX_UART_FBRD, fbrd);
+	}
+	/* 写 LCRH 才会把 IBRD/FBRD 锁进去 */
+	zx_uart_wr(base, ZX_UART_LCRH, ZX_UART_LCRH_WLEN_8 | ZX_UART_LCRH_FEN);
+	zx_uart_wr(base, ZX_UART_CR, ZX_UART_CR_UARTEN | ZX_UART_CR_TXE | ZX_UART_CR_RXE);
+}
+
+static int zte_pl011_putc(struct udevice *dev, const char ch)
+{
+	struct zte_pl011_plat *plat = dev_get_plat(dev);
+
+	if (zx_uart_rd(plat->base, ZX_UART_FR) & ZX_UART_FR_TXFF)
+		return -EAGAIN;
+	zx_uart_wr(plat->base, ZX_UART_DR, ch);
+	return 0;
+}
+
+static int zte_pl011_getc(struct udevice *dev)
+{
+	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	u32 data;
+
+	if (zx_uart_rd(plat->base, ZX_UART_FR) & ZX_UART_FR_RXFE)
+		return -EAGAIN;
+	data = zx_uart_rd(plat->base, ZX_UART_DR);
+	/* 带错误标志的字节丢掉：不在这里清错误状态寄存器（本布局的 ECR 偏移没有核对） */
+	if (data & ZX_UART_DR_ERROR)
+		return -1;
+	return data & 0xff;
+}
+
+static int zte_pl011_pending(struct udevice *dev, bool input)
+{
+	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	u32 fr = zx_uart_rd(plat->base, ZX_UART_FR);
+
+	if (input)
+		return !(fr & ZX_UART_FR_RXFE);
+	return !(fr & ZX_UART_FR_TXFE);
+}
+
+static int zte_pl011_setbrg(struct udevice *dev, int baudrate)
+{
+	struct zte_pl011_plat *plat = dev_get_plat(dev);
+
+	if (plat->skip_init)
+		return 0;
+	if (!plat->clock)
+		return -EINVAL;
+	zx_uart_hw_setup(plat->base, plat->clock, baudrate);
+	return 0;
+}
+
+static int zte_pl011_of_to_plat(struct udevice *dev)
+{
+	struct zte_pl011_plat *plat = dev_get_plat(dev);
+	fdt_addr_t addr = dev_read_addr(dev);
+	struct clk clk;
+	ulong rate;
+
+	if (addr == FDT_ADDR_T_NONE)
+		return -EINVAL;
+	plat->base = (void __iomem *)addr;
+	plat->skip_init = dev_read_bool(dev, "skip-init");
+	plat->clock = dev_read_u32_default(dev, "clock-frequency", 0);
+	if (!clk_get_by_index(dev, 0, &clk)) {
+		rate = clk_get_rate(&clk);
+		if (!IS_ERR_VALUE(rate) && rate)
+			plat->clock = rate;
+	}
+	return 0;
+}
+
+static int zte_pl011_probe(struct udevice *dev)
+{
+	struct zte_pl011_plat *plat = dev_get_plat(dev);
+
+	if (plat->skip_init)
+		return 0;
+	if (!plat->clock) {
+		dev_err(dev, "no UART input clock (clock-frequency or clocks) and skip-init not set\n");
+		return -EINVAL;
+	}
+	zx_uart_hw_setup(plat->base, plat->clock, gd->baudrate);
+	return 0;
+}
+
+static const struct dm_serial_ops zte_pl011_ops = {
+	.putc = zte_pl011_putc,
+	.pending = zte_pl011_pending,
+	.getc = zte_pl011_getc,
+	.setbrg = zte_pl011_setbrg,
+};
+
+static const struct udevice_id zte_pl011_ids[] = {
+	{ .compatible = "zte,zx279131-uart" },
+	{ .compatible = "zte,pl011-uart" },
+	{ }
+};
+
+U_BOOT_DRIVER(serial_zte_pl011) = {
+	.name = "serial_zte_pl011",
+	.id = UCLASS_SERIAL,
+	.of_match = zte_pl011_ids,
+	.of_to_plat = zte_pl011_of_to_plat,
+	.plat_auto = sizeof(struct zte_pl011_plat),
+	.probe = zte_pl011_probe,
+	.ops = &zte_pl011_ops,
+	.flags = DM_FLAG_PRE_RELOC,
+};
+
+#ifdef CONFIG_DEBUG_UART_ZTE_PL011
+
+#include <debug_uart.h>
+
+static void _debug_uart_init(void)
+{
+#ifndef CONFIG_DEBUG_UART_SKIP_INIT
+	zx_uart_hw_setup((void __iomem *)CONFIG_VAL(DEBUG_UART_BASE), CONFIG_DEBUG_UART_CLOCK, CONFIG_BAUDRATE);
+#endif
+}
+
+static inline void _debug_uart_putc(int ch)
+{
+	void __iomem *base = (void __iomem *)CONFIG_VAL(DEBUG_UART_BASE);
+
+	while (zx_uart_rd(base, ZX_UART_FR) & ZX_UART_FR_TXFF)
+		;
+	zx_uart_wr(base, ZX_UART_DR, ch);
+}
+
+DEBUG_UART_FUNCS
+
+#endif
