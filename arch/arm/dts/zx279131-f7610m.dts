@@ -2,7 +2,7 @@
 /*
  * 中兴 ZXHN F7610M（中兴微 ZX279131）的 U-Boot 控制设备树。
  *
- * 板级事实取自原厂设备树的反编译件（devices/openwrt/zte-f7610m/build/vendor-kernel/fdt-131G.dts，来自原厂 FIT 里的 fdt@131G）：serial@10d0d000（第 239–246 行）、spifc@0x10d0f000（第 287–293 行）、wdt@14f09000 与 wdt@14f0a000（第 190–204 行）、psci（第 104–112 行）、memory@80000000（第 129–132 行）。逐项核对状态见 devices/openwrt/zte-f7610m/tools/u-boot/README.md。
+ * 板级事实取自原厂设备树的反编译件（devices/openwrt/zte-f7610m/build/vendor-kernel/fdt-131G.dts，来自原厂 FIT 里的 fdt@131G）：serial@10d0d000（第 239–246 行）、spifc@0x10d0f000（第 287–293 行）、wdt@14f09000 与 wdt@14f0a000（第 190–204 行）、topcrm@10e10000（第 146–148 行）、interrupt-controller@00500000（第 114–122 行）、memory@80000000（第 129–132 行）。逐项核对状态见 devices/openwrt/zte-f7610m/tools/u-boot/README.md。
  *
  * 内存与重定位上限见 zx279131-f7610m-memory.dtsi，SPI NAND 的刷写红线见 zx279131-f7610m-redline.dtsi（都与 QEMU 变体共用）。
  *
@@ -30,18 +30,24 @@
 
 #include "zx279131-f7610m-memory.dtsi"
 
-	/* 原厂 DT 的 psci 节点：整机复位 SYSTEM_RESET 0x84000009 走 smc */
-	psci {
-		compatible = "arm,psci-0.2", "arm,psci";
-		method = "smc";
-	};
-
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
 		bootph-all;
+
+		/* 顶层时钟与复位控制器。U-Boot 只用它的整机复位序列（arch/arm/mach-zx279/zx279131/zx279131.h），reset_cpu() 与 EL3 上的 PSCI SYSTEM_RESET 都从这里取基址。原厂 DT 第 146–148 行写作 topcrm@10e10000、compatible = "zte,zx279131-topcrm"；节点名照本仓 OpenWrt 的 zx279131.dtsi */
+		topcrm: clock-controller@10e10000 {
+			compatible = "zte,zx279131-topcrm";
+			reg = <0x0 0x10e10000 0x0 0x1000>;
+		};
+
+		/* GICv3 的分发器与重分发器（两颗核）。U-Boot 不用中断，只在 pure EL3 交给 OS 前做安全侧初始化（psci_arch_init()，序列见 arch/arm/mach-zx279/zx279131/zx279131.h）。原厂 DT 写作 interrupt-controller@00500000，在根节点下 */
+		gic: interrupt-controller@500000 {
+			compatible = "arm,gic-v3";
+			reg = <0x0 0x500000 0x0 0x10000>, <0x0 0x540000 0x0 0x40000>;
+		};
 
 		/* 原厂 DT 写作 compatible = "zte,pl011-uart" */
 		uart0: serial@10d0d000 {

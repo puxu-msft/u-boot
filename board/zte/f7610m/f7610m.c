@@ -7,6 +7,8 @@
 #include <asm/global_data.h>
 #include <fdt_support.h>
 #include <init.h>
+#include <linux/errno.h>
+#include <linux/kernel.h>
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -25,29 +27,57 @@ int checkboard(void)
 	return 0;
 }
 
+#define F7610M_TARGET_MEMORY_BANKS	4	/* fdt_fixup_memory_banks() 一次最多写这么多段（MEMORY_BANKS_MAX） */
+
+/*
+ * 目标 DTB 的 memory 只裁剪、不扩大：外部目标 DTB 可能主动限制 Linux 可用内存（OpenWrt 第一版只给 320 MiB，避开原厂 DMA/保留区，也可能用多段 reg 挖掉一块），arch_fixup_fdt 缺省会把 memory 换成 U-Boot 探测到的整段 DRAM（464 MiB）。这里把目标 DTB 第一个 memory 节点的每段 reg 与 U-Boot 的 DRAM 取交集，非空的段按原顺序写回（经 fdt_fixup_memory_banks，顺带补上 device_type = "memory"，缺了它 Linux 会跳过这个节点）。只看第一个 memory 节点（fdt_fixup_memory_banks 写的也是它），其余 memory 节点原样留着。
+ * 目标 DTB 没有 memory 节点或节点里没有 reg 时，没有可裁剪的上限，照缺省填 U-Boot 的 DRAM。reg 写得不合规（cells 不在 1–2、长度不是整段）、交集为空、或交集超过 fdt_fixup_memory_banks 一次能写的段数时，任何回退都会把目标 DTB 没给的内存交出去，所以报错拒绝引导（arch_fixup_fdt 返回错误，bootm 报 “FDT creation failed”）。
+ */
 int board_fixup_memory_banks(void *blob, u64 start[], u64 size[], int banks)
 {
-	int node, len, addr_cells, size_cells;
+	u64 keep_start[F7610M_TARGET_MEMORY_BANKS], keep_size[F7610M_TARGET_MEMORY_BANKS];
+	int node, len, addr_cells, size_cells, cells, i, j, n = 0;
+	bool clipped = false;
 	const fdt32_t *reg;
-	u64 base, length;
 
-	/* 外部目标 DTB 可能主动限制 Linux 可用内存（OpenWrt 第一版只给 320 MiB，避开原厂 DMA/保留区）；arch_fixup_fdt 缺省会把 memory 扩成 U-Boot 探测到的 464 MiB。这里保留目标 DTB 已声明且落在 U-Boot DRAM 内的单段 memory，其余情况走缺省 fixup。 */
 	node = fdt_subnode_offset(blob, 0, "memory");
-	if (node < 0 || banks != 1)
-		return fdt_fixup_memory_banks(blob, start, size, banks);
 	addr_cells = fdt_address_cells(blob, 0);
 	size_cells = fdt_size_cells(blob, 0);
-	if (addr_cells < 1 || addr_cells > 2 || size_cells < 1 || size_cells > 2)
+	cells = addr_cells + size_cells;
+	reg = node < 0 ? NULL : fdt_getprop(blob, node, "reg", &len);
+	if (!reg)
 		return fdt_fixup_memory_banks(blob, start, size, banks);
-	reg = fdt_getprop(blob, node, "reg", &len);
-	if (!reg || len != (addr_cells + size_cells) * (int)sizeof(fdt32_t))
-		return fdt_fixup_memory_banks(blob, start, size, banks);
-	base = fdt_read_number(reg, addr_cells);
-	length = fdt_read_number(reg + addr_cells, size_cells);
-	if (base != start[0] || !length || length > size[0])
-		return fdt_fixup_memory_banks(blob, start, size, banks);
-	printf("FDT: preserving target memory [%#llx,%#llx) (%llu MiB)\n",
-	       (unsigned long long)base, (unsigned long long)(base + length),
-	       (unsigned long long)(length >> 20));
-	return 0;
+	if (addr_cells < 1 || addr_cells > 2 || size_cells < 1 || size_cells > 2 || len <= 0 || len % (cells * (int)sizeof(fdt32_t))) {
+		printf("FDT: target memory reg is malformed (#address-cells %d, #size-cells %d, %d bytes), not booting\n", addr_cells, size_cells, len);
+		return -EINVAL;
+	}
+	for (i = 0; i < len / (cells * (int)sizeof(fdt32_t)); i++) {
+		u64 b = fdt_read_number(reg + i * cells, addr_cells);
+		u64 e = b + fdt_read_number(reg + i * cells + addr_cells, size_cells);
+		u64 kept = 0;
+
+		for (j = 0; j < banks; j++) {
+			u64 lo = max(b, start[j]), hi = min(e, start[j] + size[j]);
+
+			if (lo >= hi)
+				continue;
+			if (n == F7610M_TARGET_MEMORY_BANKS) {
+				printf("FDT: target memory has more than %d ranges inside U-Boot's DRAM, cannot write them back, not booting\n", n);
+				return -E2BIG;
+			}
+			kept += hi - lo;
+			keep_start[n] = lo;
+			keep_size[n++] = hi - lo;
+		}
+		clipped |= e <= b || kept != e - b;
+	}
+	if (!n) {
+		printf("FDT: target memory has no range inside U-Boot's DRAM, not booting\n");
+		return -EINVAL;
+	}
+	for (i = 0; i < n; i++)
+		printf("FDT: %s target memory [%#llx,%#llx) (%llu MiB)\n", clipped ? "clipped" : "preserving",
+		       (unsigned long long)keep_start[i], (unsigned long long)(keep_start[i] + keep_size[i]),
+		       (unsigned long long)(keep_size[i] >> 20));
+	return fdt_fixup_memory_banks(blob, keep_start, keep_size, n);
 }

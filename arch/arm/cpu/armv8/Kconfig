@@ -157,12 +157,6 @@ config ARMV8_PSCI
 	  can implement their own specific PSCI functions.
 	  Say Y here to enable PSCI support on ARMv8 platform.
 
-config ARMV8_PSCI_CLIENT
-	bool "Keep SMC enabled for external PSCI firmware"
-	depends on ARM64
-	help
-	  只让 EL3→EL2 切换保留 SCR_EL3.SMD=0，使降级后的内核可以经 SMC 调用原厂或其它 EL3 固件的 PSCI；不编译 U-Boot 自己的 PSCI 服务端，也不替换原厂服务。
-
 config ARMV8_PSCI_NR_CPUS
 	int "Maximum supported CPUs for PSCI"
 	depends on ARMV8_PSCI
