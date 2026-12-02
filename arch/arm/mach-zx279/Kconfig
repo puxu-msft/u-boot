@@ -9,6 +9,7 @@ config TARGET_ZTE_F7610M
 	select POSITION_INDEPENDENT
 	select LINUX_KERNEL_IMAGE_HEADER
 	select ENV_RELOC_GD_ENV_ADDR
+	select ARMV8_PSCI_CLIENT
 	help
 	  The ZTE ZXHN F7610M is the China Mobile customised ONT built on the Sanechips ZX279131, a dual-core Cortex-A53 SoC with 512 MiB of DDR, a SPI NAND flash controller, two PCIe controllers, USB, a PON MAC and a built-in 4-port gigabit PHY.
 

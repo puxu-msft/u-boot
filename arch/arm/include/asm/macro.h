@@ -188,7 +188,7 @@ lr	.req	x30
 	 * RES1 (Bits[5:4]) | Non-secure EL0/EL1.
 	 * and the SMD depends on requirements.
 	 */
-#ifdef CONFIG_ARMV8_PSCI
+#if defined(CONFIG_ARMV8_PSCI) || defined(CONFIG_ARMV8_PSCI_CLIENT)
 	ldr	\tmp, =(SCR_EL3_RW_AARCH64 | SCR_EL3_HCE_EN |\
 			SCR_EL3_RES1 | SCR_EL3_NS_EN)
 #else
