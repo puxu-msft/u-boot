@@ -112,12 +112,17 @@ static void zx279131_mark_handoff_record(void)
 void reset_cpu(void)
 {
 	/*
-	 * 先让 U-Boot 不再喂狗，再走原厂的 PSCI（DT 的 psci 节点，method = "smc"，SYSTEM_RESET 0x84000009）整机复位，回到一级引导与原厂 U-Boot。
-	 * psci_system_reset() 是 __noreturn：SMC 返回后原地空转，没有人调 schedule()、也就没有人喂狗，看门狗到期（16 秒）整机复位回原厂；
-	 * 先停喂是防御：此后这条路径上不会再有周期任务把狗喂下去，PSCI 没生效时看门狗一定到期；平时命令行空等输入、倒计时、读写 NAND 都会调 schedule() 喂狗，所以回原厂的主路径是 bootcmd 的定时 reset。
+	 * 先让 U-Boot 不再喂狗。EL1/EL2 走原厂 PSCI（DT 的 psci 节点，method = "smc"，SYSTEM_RESET 0x84000009）整机复位；
+	 * pure EL3 不能 SMC 到同级 PSCI，真机已验证会进入同步异常循环，因此 EL3 直接停喂并原地等待看门狗到期（16 秒）回原厂。
+	 * 两条路径都不再调用 schedule()，不会重新喂狗；平时命令行空等输入、倒计时、读写 NAND 都会调 schedule()，所以回原厂的主路径是 bootcmd 的定时 reset。
 	 */
 	zx279131_mark_handoff_record();
 	if (IS_ENABLED(CONFIG_WDT))
 		wdt_stop_all();
+	if (current_el() == 3) {
+		printf("EL3 reset: waiting for watchdog\n");
+		for (;;)
+			;
+	}
 	psci_system_reset();
 }
