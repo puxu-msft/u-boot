@@ -31,6 +31,11 @@ __weak int fdt_update_ethernet_dt(void *blob)
 }
 #endif
 
+__weak int board_fixup_memory_banks(void *blob, u64 start[], u64 size[], int banks)
+{
+	return fdt_fixup_memory_banks(blob, start, size, banks);
+}
+
 int arch_fixup_fdt(void *blob)
 {
 	__maybe_unused int ret = 0;
@@ -50,7 +55,7 @@ int arch_fixup_fdt(void *blob)
 	}
 
 #ifdef CONFIG_OF_LIBFDT
-	ret = fdt_fixup_memory_banks(blob, start, size, CONFIG_NR_DRAM_BANKS);
+	ret = board_fixup_memory_banks(blob, start, size, CONFIG_NR_DRAM_BANKS);
 	if (ret)
 		return ret;
 #endif
