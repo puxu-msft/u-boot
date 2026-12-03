@@ -1565,6 +1565,15 @@ config CMD_MTD
 	help
 	  MTD commands support.
 
+config MTD_NO_WRITE_ERASE
+	bool "Disable mtd write and erase subcommands"
+	depends on CMD_MTD
+	help
+	  Do not register the mtd write or erase subcommands.
+	  Other mutating subcommands (OTP write/lock, markbad, NAND write test)
+	  remain independent and must be disabled separately by the board policy.
+	  This is a command-level policy, not a controller-level gate.
+
 config CMD_MTD_OTP
 	bool "mtd otp"
 	depends on CMD_MTD

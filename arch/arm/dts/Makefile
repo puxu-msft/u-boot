@@ -1170,9 +1170,8 @@ dtb-$(CONFIG_TARGET_CORSTONE1000) += corstone1000-mps3.dtb \
 
 dtb-$(CONFIG_TARGET_COREPRIMEVELTE) += pxa1908-samsung-coreprimevelte.dtb
 
-dtb-$(CONFIG_ARCH_ZX279) += \
-	zx279131-f7610m.dtb \
-	zx279131-f7610m-qemu.dtb
+dtb-$(CONFIG_TARGET_ZTE_F7610M) += zx279131-f7610m.dtb zx279131-f7610m-qemu.dtb
+dtb-$(CONFIG_TARGET_ZTE_F7615MV3) += zx279133-f7615mv3.dtb zx279133-f7615mv3-qemu.dtb
 
 include $(srctree)/scripts/Makefile.dts
 

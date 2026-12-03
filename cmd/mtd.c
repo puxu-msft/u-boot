@@ -626,6 +626,7 @@ out_put_mtd:
 	return ret;
 }
 
+#ifndef CONFIG_MTD_NO_WRITE_ERASE
 static int do_mtd_erase(struct cmd_tbl *cmdtp, int flag, int argc,
 			char *const argv[])
 {
@@ -713,6 +714,7 @@ out_put_mtd:
 
 	return ret;
 }
+#endif
 
 #ifdef CONFIG_CMD_MTD_MARKBAD
 static int do_mtd_markbad(struct cmd_tbl *cmdtp, int flag, int argc,
@@ -1219,8 +1221,10 @@ U_BOOT_LONGHELP(mtd,
 	"mtd list\n"
 	"mtd read[.raw][.oob][.benchmark]                <name> <addr> [<off> [<size>]]\n"
 	"mtd dump[.raw][.oob]                            <name>        [<off> [<size>]]\n"
+#ifndef CONFIG_MTD_NO_WRITE_ERASE
 	"mtd write[.raw][.oob][.dontskipff][.benchmark]  <name> <addr> [<off> [<size>]]\n"
 	"mtd erase[.dontskipbad]                         <name>        [<off> [<size>]]\n"
+#endif
 	"\n"
 	"Specific functions:\n"
 	"mtd bad                                         <name>\n"
@@ -1254,7 +1258,10 @@ U_BOOT_LONGHELP(mtd,
 	"\t[u|f]: user or factory OTP region\n"
 #endif
 	"\n"
-	"The .dontskipff option forces writing empty pages, don't use it if unsure.\n");
+#ifndef CONFIG_MTD_NO_WRITE_ERASE
+	"The .dontskipff option forces writing empty pages, don't use it if unsure.\n"
+#endif
+	);
 
 U_BOOT_CMD_WITH_SUBCMDS(mtd, "MTD utils", mtd_help_text,
 #if CONFIG_IS_ENABLED(CMD_MTD_OTP)
@@ -1266,12 +1273,16 @@ U_BOOT_CMD_WITH_SUBCMDS(mtd, "MTD utils", mtd_help_text,
 		U_BOOT_SUBCMD_MKENT(list, 1, 1, do_mtd_list),
 		U_BOOT_SUBCMD_MKENT_COMPLETE(read, 5, 0, do_mtd_io,
 					     mtd_name_complete),
+#ifndef CONFIG_MTD_NO_WRITE_ERASE
 		U_BOOT_SUBCMD_MKENT_COMPLETE(write, 5, 0, do_mtd_io,
 					     mtd_name_complete),
+#endif
 		U_BOOT_SUBCMD_MKENT_COMPLETE(dump, 4, 0, do_mtd_io,
 					     mtd_name_complete),
+#ifndef CONFIG_MTD_NO_WRITE_ERASE
 		U_BOOT_SUBCMD_MKENT_COMPLETE(erase, 4, 0, do_mtd_erase,
 					     mtd_name_complete),
+#endif
 #if CONFIG_IS_ENABLED(CMD_MTD_MARKBAD)
 		U_BOOT_SUBCMD_MKENT_COMPLETE(markbad, 20, 0, do_mtd_markbad,
 					     mtd_name_complete),

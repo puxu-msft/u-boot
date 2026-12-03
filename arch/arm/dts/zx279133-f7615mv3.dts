@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * 中兴 ZXHN F7615MV3（中兴微 ZX279133）的 U-Boot 控制设备树。
+ *
+ * 事实来自本机运行期 DT（captures/20261126-runtime-facts/f7615mv3-runtime.dts）与原厂启动日志；未核实的时钟与复位序列不写进本树。内存上限与重定位见 zx279133-f7615mv3-memory.dtsi，刷写红线见 zx279133-f7615mv3-redline.dtsi。
+ */
+/dts-v1/;
+
+/ {
+	model = "ZTE ZXHN F7615MV3";
+	compatible = "zte,f7615mv3", "zte,zx279133";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart0;
+		spi0 = &spifc;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootph-all;
+	};
+
+#include "zx279133-f7615mv3-memory.dtsi"
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		bootph-all;
+
+		topcrm: clock-controller@10e10000 {
+			compatible = "zte,zx279133-topcrm";
+			reg = <0x0 0x10e10000 0x0 0x1000>;
+		};
+
+		/* 本机 GICR 区为 512 KiB，不是 F7610M 的 256 KiB。 */
+		gic: interrupt-controller@500000 {
+			compatible = "arm,gic-v3";
+			reg = <0x0 0x500000 0x0 0x10000>, <0x0 0x540000 0x0 0x80000>;
+		};
+
+		/* 原厂提示符已配好 115200 8N1；不猜 25 MHz 输入时钟。 */
+		uart0: serial@10d0d000 {
+			compatible = "zte,zx279133-uart";
+			reg = <0x0 0x10d0d000 0x0 0x1000>;
+			skip-init;
+			bootph-all;
+		};
+
+		lsp_crm: clock-controller@10d00000 {
+			compatible = "zxic,lsp-clock", "syscon";
+			reg = <0x0 0x10d00000 0x0 0x100>;
+		};
+
+		spifc: spi@10d0f000 {
+			compatible = "zte,zx279133-sfc";
+			reg = <0x0 0x10d0f000 0x0 0x40000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			/* 取自本机原厂 DT：LSP0 CRM +0x2c 的 bit29 选片选。 */
+			spi-chipselect = <&lsp_crm 0x2c 0x20000000>;
+
+#include "zx279133-f7615mv3-redline.dtsi"
+
+			/* SkyHigh S35ML02G300，01-25-01；首版只走已实测的单线。 */
+			flash@0 {
+				compatible = "spi-nand";
+				reg = <0>;
+				spi-max-frequency = <40000000>;
+			};
+		};
+
+		wdt0: watchdog@14f09000 {
+			compatible = "zte,zx279133-watchdog";
+			reg = <0x0 0x14f09000 0x0 0x1000>;
+			clock-frequency = <1024>;
+			timeout-sec = <16>;
+		};
+
+		wdt1: watchdog@14f0a000 {
+			compatible = "zte,zx279133-watchdog";
+			reg = <0x0 0x14f0a000 0x0 0x1000>;
+			clock-frequency = <1024>;
+			timeout-sec = <16>;
+		};
+	};
+};

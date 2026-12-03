@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * 中兴微 ZX279133：CPU 信息、内存报告、复位与内存映射。
+ *
+ * 当前只支持“U-Boot 作为 payload”：入口在映像头（MMU 关，DDR 已由原厂启动链初始化好，不训练 DDR、不做整机复位）。内存容量只从 DT 的 memory 节点取，不读任何控制器寄存器；首版只暴露到 0x9d000000，避开本机已知的高地址 reserved 与原厂 U-Boot 常驻区。
+ */
+
+#include <cpu_func.h>
+#include <fdt_support.h>
+#include <fdtdec.h>
+#include <init.h>
+#include <dm/ofnode.h>
+#include <linux/errno.h>
+#include <linux/sizes.h>
+#include <vsprintf.h>
+#include <asm/armv8/mmu.h>
+#include <asm/global_data.h>
+#include <asm/io.h>
+#include <asm/psci.h>
+#include <asm/system.h>
+#include "zx279133.h"
+
+DECLARE_GLOBAL_DATA_PTR;
+
+/* 外设与 PCIe 窗口都在 DRAM 起点之下（UART 0x10d0d000、SFC 0x10d0f000、PCIe 0x20000000/0x40000000、USB 0x16000000 等） */
+#define ZX279133_DRAM_BASE	0x80000000UL
+
+#define ZX279133_MIDR_PART_MASK	0xff0ffff0UL
+#define ZX279133_MIDR_CORTEX_A53	0x410fd030UL
+
+int print_cpuinfo(void)
+{
+	unsigned long midr;
+
+	asm volatile("mrs %0, midr_el1" : "=r" (midr));
+	printf("CPU:   Sanechips ZX279133, %s (MIDR 0x%08lx)\n",
+	       (midr & ZX279133_MIDR_PART_MASK) == ZX279133_MIDR_CORTEX_A53 ? "Cortex-A53" : "unexpected core, expected Cortex-A53",
+	       midr);
+	return 0;
+}
+
+static struct mm_region zx279133_mem_map[] = {
+	{
+		/* 外设、PCIe 窗口：设备内存，不可执行 */
+		.virt = 0x00000000UL,
+		.phys = 0x00000000UL,
+		.size = ZX279133_DRAM_BASE,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
+			 PTE_BLOCK_NON_SHARE |
+			 PTE_BLOCK_PXN | PTE_BLOCK_UXN
+	}, {
+		/* DRAM：起点与大小在 dram_init() 里按 DT 的 memory 节点改写 */
+		.virt = ZX279133_DRAM_BASE,
+		.phys = ZX279133_DRAM_BASE,
+		.size = 0,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE
+	}, {
+		/* 结束标记 */
+	}
+};
+struct mm_region *mem_map = zx279133_mem_map;
+
+int dram_init(void)
+{
+	int ret = fdtdec_setup_mem_size_base();
+
+	if (ret)
+		return ret;
+
+	/* 只映射 DT 声明的那一段：保留区不映射，误访问立刻报同步异常，不会悄悄命中缓存 */
+	zx279133_mem_map[1].virt = gd->ram_base;
+	zx279133_mem_map[1].phys = gd->ram_base;
+	zx279133_mem_map[1].size = gd->ram_size;
+
+	return 0;
+}
+
+/*
+ * U-Boot 重定位的顶。本机运行期 memblock 的 reserved 从 0x97a00000 起，原厂 U-Boot 重定位区与 DTB/栈在 0x9ee5ae70 以上；当前路线是原厂 U-Boot 的 EL3 standalone 接力，没有执行 F7610M 那段网口/USB/PCIe 清理，也没有实测交接后还有哪些总线主控在 DMA。因此首版保守取 DT memory 节点的 u-boot,relocation-limit（暂定 0x90000000），避开已知高地址保留区；该值仍待真机核对，缺属性或不在 DRAM 范围内时退回缺省。
+ * 重定位去处（malloc、栈、gd、页表与 U-Boot 自身）约 21 MiB，在 [limit - 约 21 MiB, limit) 里；载入区必须避开 [limit - 32 MiB, memory 上沿)，见 README 的内存加载通道。
+ * 已知边界：这里与 zx279133_mark_handoff_record() 用 ofnode_path("/memory") 找 memory@80000000，靠的是扁平 DT 查路径时不比单元地址；打开 OF_LIVE 后要求名字完全相同，两处会静默取不到属性（重定位顶退回缺省、交接标记不写），届时改按 device_type 找节点。
+ */
+phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
+{
+	u64 limit = ofnode_read_u64_default(ofnode_path("/memory"), "u-boot,relocation-limit", 0);
+
+	if (limit > gd->ram_base && limit < gd->ram_top)
+		return limit;
+	return gd->ram_top;
+}
+
+int dram_init_banksize(void)
+{
+	gd->dram[0].start = gd->ram_base;
+	gd->dram[0].size = get_effective_memsize();
+
+	return 0;
+}
+
+/*
+ * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（u-boot,handoff-record：起点与长度）第一个字写魔数 u-boot,handoff-marker-magic，并把缓存写回 DRAM——整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。整机复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
+ */
+static void zx279133_mark_handoff_record(void)
+{
+	ofnode mem = ofnode_path("/memory");
+	u32 magic = ofnode_read_u32_default(mem, "u-boot,handoff-marker-magic", 0);
+	u32 rec[2];
+
+	if (!magic || ofnode_read_u32_array(mem, "u-boot,handoff-record", rec, 2))
+		return;
+	if (rec[1] < sizeof(magic) || rec[0] < gd->ram_base || rec[0] + rec[1] > gd->ram_base + gd->ram_size)
+		return;
+	writel(magic, (void *)(uintptr_t)rec[0]);
+	flush_dcache_range(rec[0], rec[0] + sizeof(magic));
+}
+
+/*
+ * Linux 的 arm64 启动协议（Documentation/arch/arm64/booting.rst）要求进内核时 PSTATE.DAIF 全部屏蔽。start.S 在入口放开了 SError（daifclr #4）；EL1、EL2 入口时 U-Boot 原地跳进内核、不经 SPSR 重设，这里补上。cleanup_before_linux() 一开头调它。
+ */
+void board_cleanup_before_linux(void)
+{
+	asm volatile("msr daifset, #0xf" : : : "memory");
+}
+
+#ifdef CONFIG_ARMV8_PSCI
+/* GICv3 的分发器基址、重分发器区的基址与长度（控制 DT 里 arm,gic-v3 节点的第 0、1 段 reg），由 psci_update_dt() 在 MMU 还开着、DT 还能读时取好，留给 psci_arch_init()；没经过 psci_update_dt() 时是 0 */
+static uintptr_t zx279133_gicd, zx279133_gicr;
+static fdt_size_t zx279133_gicr_size;
+
+/*
+ * 引导 OS 前改写目标 DT（boot_jump_linux 之前，经 arch/arm/lib/bootm-fdt.c）。只在 EL3 起作用：PSCI 由 U-Boot 自己的服务端（psci.c）提供，把目标 DT 的 psci 节点改成它（fdt_psci：method smc、各 cpu 的 enable-method），把安全段写进 /memreserve/ 交给 EL3 独占；EL1、EL2 入口时目标 DT 原样交给原厂（或不存在）的 EL3 固件。顺带取好 psci_arch_init() 要用的 GIC 基址：控制 DT 没有可用的 arm,gic-v3 节点时报错中止引导（返回错误由 image_setup_libfdt 报出），否则内核起来后收不到任何中断、卡死且没有线索。本版不实现 SYSTEM_RESET，不抄 TOPCRM 基址。
+ */
+int psci_update_dt(void *fdt)
+{
+	ofnode gic;
+	int ret;
+
+	if (current_el() != 3)
+		return 0;
+
+	gic = ofnode_by_compatible(ofnode_null(), "arm,gic-v3");
+	zx279133_gicd = ofnode_valid(gic) ? ofnode_get_addr_index(gic, 0) : FDT_ADDR_T_NONE;
+	zx279133_gicr = ofnode_valid(gic) ? ofnode_get_addr_size_index(gic, 1, &zx279133_gicr_size) : FDT_ADDR_T_NONE;
+	if (zx279133_gicd == FDT_ADDR_T_NONE || zx279133_gicr == FDT_ADDR_T_NONE || !zx279133_gicr_size) {
+		printf("PSCI: control DT has no usable arm,gic-v3 node (GICD, GICR): cannot hand interrupts to the non-secure OS, not booting\n");
+		return -ENODEV;
+	}
+	ret = fdt_psci(fdt);
+	if (ret)
+		return ret;
+	return fdt_add_mem_rsv(fdt, (unsigned long)__secure_start, __secure_end - __secure_start);
+}
+
+/*
+ * ZX279133 的 GICv3 安全侧初始化。
+ * 本机 GICD/GICR 基址与长度取自运行期 DT；序列复用 ZX279131 原厂 PSCI 的亲验反汇编，尚未在 ZX279133 真机验证。
+ * GICR 长度由 DT 给出，本机为 512 KiB；遍历仍按 GICR_TYPER.Last 与 VLPIS 推进。
+ */
+void psci_arch_init(void)
+{
+	u64 pfr0;
+	int ret;
+
+	asm volatile("mrs %0, id_aa64pfr0_el1" : "=r" (pfr0));
+	if (!((pfr0 >> 24) & 0xf))
+		return;
+	if (!zx279133_gicd || !zx279133_gicr)
+		panic("PSCI: GICv3 base not set (this boot path skipped psci_update_dt), not handing over\n");
+	ret = zx279133_gic_secure_init(zx279133_gicd, zx279133_gicr, zx279133_gicr_size);
+	if (ret)
+		panic("PSCI: GICv3 secure init failed (%d) at GICD %#lx, GICR %#lx+%#llx, not handing over\n", ret, (ulong)zx279133_gicd, (ulong)zx279133_gicr, (unsigned long long)zx279133_gicr_size);
+	zx279133_gic_secure_percpu();
+}
+#endif
+
+void reset_cpu(void)
+{
+	/*
+	 * ZX279133 的复位寄存器序列尚未亲验，原厂又已关闭看门狗；本版不写 TOPCRM，也不把停喂当成复位保证。
+	 * 明确停在提示符所在的上下文，等待设备侧断电或后续补上经原厂字节核对的重启实现。
+	 */
+	zx279133_mark_handoff_record();
+	printf("reset: ZX279133 reset sequence is not verified; halting without touching TOPCRM\n");
+	for (;;)
+		wfi();
+}

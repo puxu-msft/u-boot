@@ -21,11 +21,13 @@
 #include <spi-mem.h>
 #include <asm/io.h>
 #include <dm/device_compat.h>
+#include <dm/ofnode.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/sizes.h>
 #include <u-boot/schedule.h>
 #include "zx279_sfc.h"
+#include "zx279_sfc_chipselect.h"
 #ifdef CONFIG_ZX279_SFC_MODEL
 #include "zx279_sfc_model.h"
 #endif
@@ -241,6 +243,49 @@ static int zx279_sfc_parse_redline(struct udevice *dev, struct zx_sfc_redline *r
 	return 0;
 }
 
+/*
+ * 本机 F7615MV3 的 DT 明确给出 spi-chipselect = <&lsp_crm 0x2c 0x20000000>。
+ * ZX279133 Linux 驱动在同一 phandle 上读改写该单 bit 选 CS0；这里只支持本控制器声明的 CS0，不猜其它片选值。
+ * 时钟与复位仍继承原厂，不在此处重置控制器。
+ */
+static int zx279_sfc_select_chip(struct udevice *dev)
+{
+	struct ofnode_phandle_args args;
+	const char *compatible = NULL;
+	u32 mask, value;
+	fdt_addr_t base;
+	fdt_size_t size;
+	void __iomem *reg;
+	int ret;
+
+	ret = dev_read_phandle_with_args(dev, "spi-chipselect", NULL, 2, 0, &args);
+	if (ret == -ENOENT) {
+		/* ZX279131 保留继承原厂路由的基线行为；ZX279133 的参考驱动把该属性视为必需。 */
+		compatible = dev_read_string(dev, "compatible");
+		if (compatible && !strcmp(compatible, "zte,zx279133-sfc")) {
+			dev_err(dev, "missing spi-chipselect for ZX279133: refusing to guess the NAND chip-select route\n");
+			return -EINVAL;
+		}
+		return 0;
+	}
+	if (ret)
+		return ret;
+	if (args.args_count != 2 || !zx_sfc_chipselect_valid(args.args[0], args.args[1])) {
+		dev_err(dev, "invalid spi-chipselect = <phandle offset single-bit-mask>\n");
+		return -EINVAL;
+	}
+	base = ofnode_get_addr_index(args.node, 0);
+	size = ofnode_get_size(args.node);
+	if (base == FDT_ADDR_T_NONE || !zx_sfc_chipselect_in_range(args.args[0], size))
+		return -EINVAL;
+	mask = args.args[1];
+	reg = (void __iomem *)(uintptr_t)(base + args.args[0]);
+	value = zx_sfc_chipselect_select(readl(reg), mask);
+	writel(value, reg);
+	printf("zx279_sfc: selected CS0 via %#llx bit %u\n", (unsigned long long)(base + args.args[0]), (unsigned int)__ffs(mask));
+	return 0;
+}
+
 static int zx279_sfc_probe(struct udevice *dev)
 {
 	struct zx279_sfc_priv *priv = dev_get_priv(dev);
@@ -248,6 +293,11 @@ static int zx279_sfc_probe(struct udevice *dev)
 
 	if (ret)
 		return ret;
+#ifndef CONFIG_ZX279_SFC_MODEL
+	ret = zx279_sfc_select_chip(dev);
+	if (ret)
+		return ret;
+#endif
 
 	priv->io.redline_acked = zx279_sfc_redline_acked;
 #ifdef CONFIG_ZX279_SFC_MODEL
@@ -280,6 +330,7 @@ static const struct dm_spi_ops zx279_sfc_ops = {
 
 static const struct udevice_id zx279_sfc_ids[] = {
 	{ .compatible = "zte,zx279131-sfc" },
+	{ .compatible = "zte,zx279133-sfc" },
 	{ }
 };
 
