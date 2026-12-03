@@ -2,7 +2,7 @@
 /*
  * ZX279133 的 GICv3 安全侧初始化。
  * 基址与遍历规则取自本机运行期 DT；初始化序列来自 ZX279131 原厂 PSCI 的亲验反汇编，尚未在 ZX279133 真机验证。
- * 本版不定义整机复位序列：本机 DT 描述 reboot@10e10204，与 ZX279131 的 TOPCRM+0x48 不同，原厂 U-Boot 已关闭看门狗；取证前不写这些寄存器。
+ * 整机复位序列取自同 SoC 的 SR1010 U-Boot 2021.01（package/firmware/zte/flies/sr1010-uboot.bin，文件偏移 0x73b5c–0x73ba8）：芯片版本 0x425c/0x425d 分支先读改写 TOPCRM+0x208 置 bit0，再写 TOPCRM+0x204 = 1。F7615MV3 的原厂 DT 同样声明 reboot@10e10204、bit=0，SK-D840N 同族 DT 也一致；0x425b 分支的 +0x04/+0x48 不用于本板。序列尚未在 F7615MV3 真机验证。
  */
 #ifndef __MACH_ZX279133_LOCAL_H
 #define __MACH_ZX279133_LOCAL_H
@@ -13,6 +13,21 @@
 #include <linux/stringify.h>
 #include <linux/types.h>
 
+#define ZX279133_TOPCRM_RESET_GATE	0x208
+#define ZX279133_TOPCRM_RESET_TRIGGER	0x204
+
+static __always_inline void zx279133_topcrm_reset(uintptr_t topcrm)
+{
+	u32 value = readl((void *)(topcrm + ZX279133_TOPCRM_RESET_GATE));
+
+	writel(value | 1, (void *)(topcrm + ZX279133_TOPCRM_RESET_GATE));
+	dsb();
+	writel(1, (void *)(topcrm + ZX279133_TOPCRM_RESET_TRIGGER));
+	dsb();
+}
+
+uintptr_t zx279133_topcrm_base(void);
+extern uintptr_t zx279133_psci_topcrm;
 
 #define ZX279133_GICD_CTLR_ENABLES	0x7
 #define ZX279133_GICD_CTLR_ARE_S	BIT(4)

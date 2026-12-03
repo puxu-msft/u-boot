@@ -27,6 +27,12 @@
 		ranges;
 		bootph-all;
 
+		/* QEMU 没有 TOPCRM：指向一页 RAM，只核对复位序列的地址与值，不产生真实复位。 */
+		topcrm: clock-controller@7ff00000 {
+			compatible = "zte,zx279133-topcrm";
+			reg = <0x0 0x7ff00000 0x0 0x1000>;
+		};
+
 		gic: interrupt-controller@8000000 {
 			compatible = "arm,gic-v3";
 			reg = <0x0 0x08000000 0x0 0x10000>, <0x0 0x080a0000 0x0 0x20000>;
