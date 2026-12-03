@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0
+/* F7615MV3 payload 的 QEMU virt 变体：只验引导逻辑与上层 NAND 模型，不冒充真机外设。 */
+/dts-v1/;
+
+/ {
+	model = "ZTE ZXHN F7615MV3 (QEMU virt payload simulation)";
+	compatible = "zte,f7615mv3", "zte,zx279133";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart0;
+		spi0 = &spifc;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootph-all;
+	};
+
+#include "zx279133-f7615mv3-memory.dtsi"
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		bootph-all;
+
+		gic: interrupt-controller@8000000 {
+			compatible = "arm,gic-v3";
+			reg = <0x0 0x08000000 0x0 0x10000>, <0x0 0x080a0000 0x0 0x20000>;
+		};
+
+		uart0: serial@9000000 {
+			compatible = "arm,pl011";
+			reg = <0x0 0x09000000 0x0 0x1000>;
+			clock-frequency = <24000000>;
+			skip-init;
+			bootph-all;
+		};
+
+		spifc: spi@10d0f000 {
+			compatible = "zte,zx279133-sfc";
+			reg = <0x0 0x10d0f000 0x0 0x40000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+#include "zx279133-f7615mv3-redline.dtsi"
+			flash@0 {
+				compatible = "spi-nand";
+				reg = <0>;
+				spi-max-frequency = <40000000>;
+			};
+		};
+	};
+};

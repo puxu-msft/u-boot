@@ -1,0 +1,14 @@
+ZTE ZXHN F7615MV3 (Sanechips ZX279133)
+M:	xp <a.xp@live.com>
+S:	Maintained
+F:	arch/arm/mach-zx279/
+F:	board/zte/f7615mv3/
+F:	configs/zx279133_f7615mv3_defconfig
+F:	configs/zx279133_f7615mv3_qemu_defconfig
+F:	include/configs/zx279133.h
+F:	arch/arm/dts/zx279133-f7615mv3*
+F:	drivers/serial/serial_zx279_pl011.[ch]
+F:	drivers/spi/zx279_sfc*
+F:	drivers/watchdog/zx279_lsp1_wdt.c
+F:	drivers/mtd/nand/spi/skyhigh.c
+F:	drivers/mtd/nand/spi/heyangtek.c

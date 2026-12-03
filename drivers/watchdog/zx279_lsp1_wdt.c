@@ -129,6 +129,7 @@ static const struct wdt_ops zx279_lsp1_wdt_ops = {
 
 static const struct udevice_id zx279_lsp1_wdt_ids[] = {
 	{ .compatible = "zte,zx279131-watchdog" },
+	{ .compatible = "zte,zx279133-watchdog" },
 	{ }
 };
 

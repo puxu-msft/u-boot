@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * F7615MV3 的 U-Boot 内存：物理 DRAM 为 [0x80000000,0xa0000000)，原厂提示符的重定位区、DTB 与栈在 0x9ee5ae70 以上。
+ * 首版只暴露到 0x9d000000，重显式限制在 0x90000000；0x84500000 记录区沿用本设备接力方案的取证窗口，真机使用前须确认未被占用。
+ */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x1d000000>;
+		u-boot,relocation-limit = /bits/ 64 <0x90000000>;
+		u-boot,handoff-record = <0x84500000 0x4000>;
+		u-boot,handoff-marker-magic = <0x4c354f4b>;
+	};
