@@ -23,7 +23,13 @@ config ZX279131
 	help
 	  The Sanechips ZX279131 SoC: selected by the boards built on it, builds the SoC code in arch/arm/mach-zx279/zx279131/.
 
-	  SMPEN is set explicitly at EL3 instead of being inherited: the vendor boot chain never writes CPUECTLR_EL1 (the value found at the vendor prompt, SMPEN=1, is inferred to come from the mask ROM by elimination; the mask ROM itself was not checked), so a different first stage would leave it at its reset value 0.
+	  SMPEN is set explicitly at EL3 instead of being inherited: the only writer in the vendor boot chain is the on-chip mask ROM (it sets CPUECTLR_EL1.SMPEN on every core right after reset; the flash stages never write CPUECTLR_EL1), so a different first stage would leave it at its reset value 0.
+
+config CMD_ZX279131_NETFABRIC
+	bool "netfabric command: ZX279131 packet processor status and DMA stop"
+	depends on ZX279131 && CMDLINE
+	help
+	  Adds the netfabric command: "netfabric [status]" prints the clock and reset bits, the SMAC, BMU and DMA counters and the packet processor base registers; "netfabric quiesce" closes receive and resets the packet processor and switch, the same stop U-Boot performs before booting an OS. Meant for checking the stop on the board.
 
 config SYS_VENDOR
 	default "zte" if TARGET_ZTE_F7610M

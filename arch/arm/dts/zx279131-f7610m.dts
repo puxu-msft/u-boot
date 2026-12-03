@@ -37,7 +37,7 @@
 		ranges;
 		bootph-all;
 
-		/* 顶层时钟与复位控制器。U-Boot 只用它的整机复位序列（arch/arm/mach-zx279/zx279131/zx279131.h），reset_cpu() 与 EL3 上的 PSCI SYSTEM_RESET 都从这里取基址。原厂 DT 第 146–148 行写作 topcrm@10e10000、compatible = "zte,zx279131-topcrm"；节点名照本仓 OpenWrt 的 zx279131.dtsi */
+		/* 顶层时钟与复位控制器。U-Boot 用它的整机复位序列（arch/arm/mach-zx279/zx279131/zx279131.h，reset_cpu() 与 EL3 上的 PSCI SYSTEM_RESET 都从这里取基址），netfabric 停机另读 +0x4c 的网口时钟位（netfabric.c）。原厂 DT 第 146–148 行写作 topcrm@10e10000、compatible = "zte,zx279131-topcrm"；节点名照本仓 OpenWrt 的 zx279131.dtsi */
 		topcrm: clock-controller@10e10000 {
 			compatible = "zte,zx279131-topcrm";
 			reg = <0x0 0x10e10000 0x0 0x1000>;
@@ -80,6 +80,15 @@
 				/* 只是登记值：本版 SFC 驱动不改时钟（set_speed 空操作），实际频率是原厂启动链配好的 */
 				spi-max-frequency = <40000000>;
 			};
+		};
+
+		/* 网络 fabric：包处理器（PP，0x18000000 起，BMU 在 +0x10000、DMA 在 +0x18000）与交换（SW，0x1a000000 起，SMAC n 在 +0x40000·(n+1)），名字与 pp、sw 两段同本仓 OpenWrt 的 netfabric 节点（vendor-dts:295–332）；U-Boot 只用它在交给 OS 前停住 PP 的 DMA（arch/arm/mach-zx279/zx279131/netfabric.c），所以另列第三段 rst：原厂 pon_reset 写的 CRM_SW_CFG_RST（0x17240004，原厂 u-boot 分区文件偏移 0xa6d0 的打印串这样叫它；另一半 CRM_SW_CFG_RST_SW 在 sw 段 +0x2c0004）。OpenWrt 那边的驱动不碰复位，只列 pp 与 sw */
+		netfabric@18000000 {
+			compatible = "zte,zx279131-netfabric";
+			reg = <0x0 0x18000000 0x0 0x1000000>,
+			      <0x0 0x1a000000 0x0 0x1000000>,
+			      <0x0 0x17240000 0x0 0x1000>;
+			reg-names = "pp", "sw", "rst";
 		};
 
 		/* 两颗 LSP1 看门狗：原厂系统交接前都在跑（16 秒），U-Boot 接手后沿用 16 秒并周期喂狗；clock-frequency 是计数速率 1024 Hz（原厂内核打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”）。原厂 DT 写作 compatible = "zte,lsp1-watchdog"；名字照本仓 OpenWrt 的 ZX279133（zte,zx279133-watchdog，同寄存器、同 KEY、同地址）的写法 */

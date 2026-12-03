@@ -77,7 +77,7 @@ int dram_init(void)
 }
 
 /*
- * U-Boot 重定位的顶。缺省是可用 DRAM 的上沿，那里正是原厂 Linux 先分配大缓冲的地方（swiotlb 0x9cec9000–0x9cf09000，USB/PCIe 的 DMA 缓冲也从高地址往下分配），交接只停了网口、USB 与 PCIe 的总线主控还可能 DMA，U-Boot 的 malloc 区压在上面会被设备随机踩坏；所以重定位顶取 DT memory 节点的 u-boot,relocation-limit（暂定 0x90000000，上机读 /proc/iomem 后定稿，说明见 zx279131-f7610m-memory.dtsi），没有这个属性或不在 DRAM 范围内就退回缺省。
+ * U-Boot 重定位的顶。缺省是可用 DRAM 的上沿，那里在两条进入通道上都可能有别人的内存：原厂 U-Boot 自己的常驻段与栈（从原厂提示符进入时），原厂 Linux 的 swiotlb 与从高地址往下分配的 DMA 缓冲（kexec 式交接时，交接只停了网口）；所以重定位顶取 DT memory 节点的 u-boot,relocation-limit（0x90000000，两条通道各自的依据见 zx279131-f7610m-memory.dtsi），没有这个属性或不在 DRAM 范围内就退回缺省。
  * 重定位去处（malloc、栈、gd、页表与 U-Boot 自身）约 21 MiB，在 [limit - 约 21 MiB, limit) 里；载入区必须避开 [limit - 32 MiB, memory 上沿)，见 README 的内存加载通道。
  * 已知边界：这里与 zx279131_mark_handoff_record() 用 ofnode_path("/memory") 找 memory@80000000，靠的是扁平 DT 查路径时不比单元地址；打开 OF_LIVE 后要求名字完全相同，两处会静默取不到属性（重定位顶退回缺省、交接标记不写），届时改按 device_type 找节点。
  */
