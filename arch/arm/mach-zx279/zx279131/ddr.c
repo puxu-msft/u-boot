@@ -11,13 +11,13 @@
 #include <linux/types.h>
 
 #include "ddr.h"
+#include "spl_console.h"
 
 #define ZX279131_DDR_CTRL		0x08b80000U
 #define ZX279131_DDR_PHY		0x08b81000U
 #define ZX279131_TOPCRM		0x10e10000U
 #define ZX279131_PINMUX		0x10e20000U
 #define ZX279131_GPIO		0x10d10000U
-#define ZX279131_UART0		0x10d0d000U
 
 #define ZX279131_DDR_PLL0		(ZX279131_TOPCRM + 0x30)
 #define ZX279131_DDR_PLL1		(ZX279131_TOPCRM + 0x34)
@@ -164,59 +164,19 @@ static void zx279131_ddr_delay(unsigned int count)
 		asm volatile("" ::: "memory");
 }
 
-static void zx279131_ddr_putc(char c)
-{
-	while (zx279131_ddr_read(ZX279131_UART0 + 0x14) & BIT(5))
-		;
-	zx279131_ddr_write(ZX279131_UART0 + 0x04, c);
-}
-
-static void zx279131_ddr_puts(const char *s)
-{
-	while (*s)
-		zx279131_ddr_putc(*s++);
-}
-
-static void zx279131_ddr_puthex(u32 value)
-{
-	static const char digits[] = "0123456789abcdef";
-	int i;
-
-	zx279131_ddr_puts("0x");
-	for (i = 28; i >= 0; i -= 4)
-		zx279131_ddr_putc(digits[(value >> i) & 0xf]);
-}
-
-static void zx279131_ddr_putdec(u32 value)
-{
-	char digits[10];
-	int i = 0;
-
-	if (!value) {
-		zx279131_ddr_putc('0');
-		return;
-	}
-	while (value) {
-		digits[i++] = '0' + value % 10;
-		value /= 10;
-	}
-	while (i--)
-		zx279131_ddr_putc(digits[i]);
-}
-
 static void zx279131_ddr_fail(const char *step, const char *reason, u32 reg, u32 value, u32 polls)
 {
-	zx279131_ddr_puts("ddr init failed: ");
-	zx279131_ddr_puts(step);
-	zx279131_ddr_puts(": ");
-	zx279131_ddr_puts(reason);
-	zx279131_ddr_puts(" reg=0x");
-	zx279131_ddr_puthex(reg);
-	zx279131_ddr_puts(" value=0x");
-	zx279131_ddr_puthex(value);
-	zx279131_ddr_puts(" polls=");
-	zx279131_ddr_putdec(polls);
-	zx279131_ddr_puts("\r\n");
+	spl_console_puts("ddr init failed: ");
+	spl_console_puts(step);
+	spl_console_puts(": ");
+	spl_console_puts(reason);
+	spl_console_puts(" reg=0x");
+	spl_console_puthex(reg);
+	spl_console_puts(" value=0x");
+	spl_console_puthex(value);
+	spl_console_puts(" polls=");
+	spl_console_putdec(polls);
+	spl_console_puts("\r\n");
 }
 
 static u8 zx279131_ddr_board_id(void)
@@ -357,7 +317,7 @@ int zx279131_ddr_init(void)
 	unsigned int profile, i;
 	int ret;
 
-	zx279131_ddr_puts("ddr init\r\n");
+	spl_console_puts("ddr init\r\n");
 	profile = zx279131_ddr_profile();
 	ret = zx279131_ddr_pll_init(profile);
 	if (ret)
@@ -375,6 +335,6 @@ int zx279131_ddr_init(void)
 	ret = zx279131_ddr_train();
 	if (ret)
 		return ret;
-	zx279131_ddr_puts("ok\r\n");
+	spl_console_puts("ok\r\n");
 	return 0;
 }

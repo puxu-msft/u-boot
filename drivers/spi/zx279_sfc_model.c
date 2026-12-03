@@ -161,6 +161,47 @@ void zx_sfc_model_peek(struct zx_sfc_model *m, u32 block, u32 page, u32 offset, 
 	}
 }
 
+int zx_sfc_model_import(struct zx_sfc_model *m, const u8 *data, u32 offset, u32 len)
+{
+	const u32 data_block_bytes = ZX_SFC_MODEL_PAGE_SIZE * PPB;
+	u32 first, blocks, i;
+
+	if (!m || (!data && len) || offset % data_block_bytes || len % data_block_bytes)
+		return -EINVAL;
+	first = offset / data_block_bytes;
+	blocks = len / data_block_bytes;
+	if (first + blocks > ZX_SFC_MODEL_BLOCKS)
+		return -EINVAL;
+	for (i = 0; i < blocks; i++) {
+		u8 *block = block_get(m, first + i, true);
+		u32 page;
+
+		if (!block)
+			return -ENOMEM;
+		for (page = 0; page < PPB; page++) {
+			memcpy(block + page * TOTAL,
+			       data + (u64)i * data_block_bytes + (u64)page * ZX_SFC_MODEL_PAGE_SIZE,
+			       ZX_SFC_MODEL_PAGE_SIZE);
+			memset(block + page * TOTAL + ZX_SFC_MODEL_PAGE_SIZE, 0xff, ZX_SFC_MODEL_OOB_SIZE);
+		}
+	}
+	return 0;
+}
+
+int zx_sfc_model_set_oob(struct zx_sfc_model *m, u32 row, u32 offset, u32 len, const u8 *data)
+{
+	u32 block = row / PPB, page = row % PPB;
+	u8 *raw;
+
+	if (!m || !data || offset > ZX_SFC_MODEL_OOB_SIZE || len > ZX_SFC_MODEL_OOB_SIZE - offset)
+		return -EINVAL;
+	raw = block_get(m, block, true);
+	if (!raw)
+		return -ENOMEM;
+	memcpy(raw + page * TOTAL + ZX_SFC_MODEL_PAGE_SIZE + offset, data, len);
+	return 0;
+}
+
 static const struct nand_cmd *find_cmd(u8 opcode)
 {
 	unsigned int i;

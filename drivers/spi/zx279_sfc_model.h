@@ -64,6 +64,12 @@ void zx_sfc_model_set_trigger_bit1_stuck(struct zx_sfc_model *m, bool stuck);
 const struct zx_sfc_model_stats *zx_sfc_model_get_stats(const struct zx_sfc_model *m);
 u32 zx_sfc_model_get_ctrl(const struct zx_sfc_model *m);
 
+/* 测试夹具导入：按 NAND 数据区几何整块写入（每页 2048 B，不含 OOB），备用区填 0xff；绕过控制器与红线门，只供主机桩/QEMU 变体造初始状态。 */
+int zx_sfc_model_import(struct zx_sfc_model *m, const u8 *data, u32 offset, u32 len);
+
+/* 测试夹具写 OOB：row 是页号，offset/len 相对该页备用区起点；用于构造坏块标记。 */
+int zx_sfc_model_set_oob(struct zx_sfc_model *m, u32 row, u32 offset, u32 len, const u8 *data);
+
 /* 观测：读某块某页（数据区 + 备用区共 2176 字节）里 offset 起的 len 字节；块没动过按初值给 */
 void zx_sfc_model_peek(struct zx_sfc_model *m, u32 block, u32 page, u32 offset, u32 len, u8 *out);
 

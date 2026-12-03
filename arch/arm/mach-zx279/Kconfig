@@ -7,11 +7,11 @@ config TARGET_ZTE_F7610M
 	bool "ZTE ZXHN F7610M (Sanechips ZX279131)"
 	select ZX279131
 	select SUPPORT_SPL
-	select LINUX_KERNEL_IMAGE_HEADER
+	select LINUX_KERNEL_IMAGE_HEADER if !SPL
 	help
 	  The ZTE ZXHN F7610M is the China Mobile customised ONT built on the Sanechips ZX279131, a dual-core Cortex-A53 SoC with 512 MiB of DDR, a SPI NAND flash controller, two PCIe controllers, USB, a PON MAC and a built-in 4-port gigabit PHY.
 
-	  U-Boot proper remains a payload loaded by a running vendor system with DDR already initialised. The SPL variant adds the vendor-compatible DDR initialisation for the reset path; its next-stage loader is not part of the current milestone.
+	  U-Boot proper remains a payload loaded by a running vendor system with DDR already initialised. The SPL variants add the vendor-compatible DDR initialisation for the reset path, with a read-only NAND mechanism proxy and a serial YMODEM test path.
 
 	  Every U-Boot proper defconfig for this target must explicitly enable POSITION_INDEPENDENT, ENV_RELOC_GD_ENV_ADDR and ARMV8_PSCI. The device build entry checks these symbols after configuration and fails if any is missing.
 
@@ -31,6 +31,31 @@ config SPL_ZX279131_DDR_INIT
 	default y
 	help
 	  Build the vendor-compatible three-profile DDR initialisation and the upstream SPL framework board entry. The routine is also callable from the host MMIO comparison tool.
+
+config SPL_ZX279131_SFC_READ
+	bool "ZX279131 read-only SPI NAND loader in SPL"
+	depends on SPL_ZX279131_DDR_INIT
+	help
+	  Add the SFC pinmux/controller setup and the read-only page/bad-block primitives shared with the host SFC model.
+
+config SPL_ZX279131_BOOT_NAND
+	bool "ZX279131 SPL vendor U-Boot NAND mechanism proxy"
+	depends on SPL_ZX279131_SFC_READ
+	help
+	  Read the vendor U-Boot proper from NAND and jump to its fixed re-entry point. This validates the cold SFC/DDR/jump chain; it is not the final self U-Boot NAND layout.
+
+config SPL_ZX279131_BOOT_YMODEM
+	bool "ZX279131 SPL legacy YMODEM boot"
+	depends on SPL_ZX279131_DDR_INIT
+	help
+	  Receive a legacy U-Boot image over UART with the small CRC16 YMODEM receiver and jump to its entry point.
+
+config SPL_ZX279131_STACK_SIZE
+	hex "ZX279131 SPL stack bytes below global data"
+	depends on SPL_ZX279131_DDR_INIT
+	default 0x15b0
+	help
+	  Stack space reserved below the pre-relocation global data. The linker script places both in the upper iRAM window, outside the signed image and ROM vectors.
 
 config CMD_ZX279131_NETFABRIC
 	bool "netfabric command: ZX279131 packet processor status and DMA stop"
