@@ -98,7 +98,7 @@ int dram_init_banksize(void)
 }
 
 /*
- * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（u-boot,handoff-record：起点与长度）第一个字写魔数 u-boot,handoff-marker-magic，并把缓存写回 DRAM——整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。整机复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
+ * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（u-boot,handoff-record：起点与长度）第一个字写魔数 u-boot,handoff-marker-magic，并把缓存写回 DRAM——整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 U-Boot 本地 reset（含异常后的复位）；Linux 经 PSCI SYSTEM_RESET 时不写这个标记。属性缺、记录区不在 DT 内存范围内就不写。整机复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
  */
 static void zx279133_mark_handoff_record(void)
 {
@@ -112,6 +112,14 @@ static void zx279133_mark_handoff_record(void)
 		return;
 	writel(magic, (void *)(uintptr_t)rec[0]);
 	flush_dcache_range(rec[0], rec[0] + sizeof(magic));
+}
+
+uintptr_t zx279133_topcrm_base(void)
+{
+	ofnode node = ofnode_by_compatible(ofnode_null(), "zte,zx279133-topcrm");
+	fdt_addr_t addr = ofnode_valid(node) ? ofnode_get_addr(node) : FDT_ADDR_T_NONE;
+
+	return addr == FDT_ADDR_T_NONE ? 0 : (uintptr_t)addr;
 }
 
 /*
@@ -128,7 +136,7 @@ static uintptr_t zx279133_gicd, zx279133_gicr;
 static fdt_size_t zx279133_gicr_size;
 
 /*
- * 引导 OS 前改写目标 DT（boot_jump_linux 之前，经 arch/arm/lib/bootm-fdt.c）。只在 EL3 起作用：PSCI 由 U-Boot 自己的服务端（psci.c）提供，把目标 DT 的 psci 节点改成它（fdt_psci：method smc、各 cpu 的 enable-method），把安全段写进 /memreserve/ 交给 EL3 独占；EL1、EL2 入口时目标 DT 原样交给原厂（或不存在）的 EL3 固件。顺带取好 psci_arch_init() 要用的 GIC 基址：控制 DT 没有可用的 arm,gic-v3 节点时报错中止引导（返回错误由 image_setup_libfdt 报出），否则内核起来后收不到任何中断、卡死且没有线索。本版不实现 SYSTEM_RESET，不抄 TOPCRM 基址。
+ * 引导 OS 前改写目标 DT（boot_jump_linux 之前，经 arch/arm/lib/bootm-fdt.c）。只在 EL3 起作用：PSCI 由 U-Boot 自己的服务端（psci.c）提供，把目标 DT 的 psci 节点改成它（fdt_psci：method smc、各 cpu 的 enable-method），把安全段写进 /memreserve/ 交给 EL3 独占，并把服务端 SYSTEM_RESET 用的 TOPCRM 基址抄进安全段；EL1、EL2 入口时目标 DT 原样交给原厂（或不存在）的 EL3 固件。顺带取好 psci_arch_init() 要用的 GIC 基址：控制 DT 没有可用的 arm,gic-v3 节点时报错中止引导（返回错误由 image_setup_libfdt 报出），否则内核起来后收不到任何中断、卡死且没有线索。
  */
 int psci_update_dt(void *fdt)
 {
@@ -138,6 +146,7 @@ int psci_update_dt(void *fdt)
 	if (current_el() != 3)
 		return 0;
 
+	zx279133_psci_topcrm = zx279133_topcrm_base();
 	gic = ofnode_by_compatible(ofnode_null(), "arm,gic-v3");
 	zx279133_gicd = ofnode_valid(gic) ? ofnode_get_addr_index(gic, 0) : FDT_ADDR_T_NONE;
 	zx279133_gicr = ofnode_valid(gic) ? ofnode_get_addr_size_index(gic, 1, &zx279133_gicr_size) : FDT_ADDR_T_NONE;
@@ -175,12 +184,12 @@ void psci_arch_init(void)
 
 void reset_cpu(void)
 {
-	/*
-	 * ZX279133 的复位寄存器序列尚未亲验，原厂又已关闭看门狗；本版不写 TOPCRM，也不把停喂当成复位保证。
-	 * 明确停在提示符所在的上下文，等待设备侧断电或后续补上经原厂字节核对的重启实现。
-	 */
+	uintptr_t topcrm = zx279133_topcrm_base();
+
+	/* 写本机 DT 与同 SoC U-Boot 共同指向的 +0x208/+0x204 序列；失败时保持看门狗运行，wfi 停调度后由硬件到期兜底。 */
 	zx279133_mark_handoff_record();
-	printf("reset: ZX279133 reset sequence is not verified; halting without touching TOPCRM\n");
+	if (topcrm)
+		zx279133_topcrm_reset(topcrm);
 	for (;;)
 		wfi();
 }
