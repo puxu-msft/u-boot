@@ -28,6 +28,26 @@
 		bootph-all;
 	};
 
+	/* 两颗 Cortex-A53，一个簇，MPIDR 的 Aff0 为 0、1。U-Boot 只给 EL3 上的 PSCI 服务端用：引导 OS 前从这里填每核表（arch/arm/mach-zx279/zx279131/init.c 的 zx279131_psci_fill_cpus）。次级核冷启动后停在片上掩膜 ROM 的等待循环里，按 spin-table 协议放行：往 iRAM 邮箱 0x20fff0 写 64 位入口再 sev（掩膜 ROM 偏移 0xb0–0xb8 复位时清零、0xc8–0xd8 等待，亲验字节，见 devices/openwrt/zte-f7610m 的 docs/06-SECURE-BOOT-UNLOCK.md §4.5“次级核释放”）。原厂 DT 的 cpu 节点写作 enable-method = "psci"（第 75–90 行），那是交给内核的写法；目标 DT 里由 U-Boot 的 fdt_psci 照样写成 psci */
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x0>;
+		};
+
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x1>;
+			enable-method = "spin-table";
+			cpu-release-addr = <0x0 0x0020fff0>;
+		};
+	};
+
 #include "zx279131-f7610m-memory.dtsi"
 
 	soc {

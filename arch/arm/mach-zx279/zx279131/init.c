@@ -13,6 +13,7 @@
 #include <dm/ofnode.h>
 #include <linux/errno.h>
 #include <linux/sizes.h>
+#include <linux/string.h>
 #include <vsprintf.h>
 #include <asm/armv8/mmu.h>
 #include <asm/global_data.h>
@@ -137,7 +138,105 @@ static uintptr_t zx279131_gicd, zx279131_gicr;
 static fdt_size_t zx279131_gicr_size;
 
 /*
- * 引导 OS 前改写目标 DT（boot_jump_linux 之前，经 arch/arm/lib/bootm-fdt.c）。只在 EL3 起作用，与 armv8_setup_psci() 同一判据：EL3 时 PSCI 由 U-Boot 自己的服务端（psci.c）提供，要把目标 DT 的 psci 节点改成它（fdt_psci：method smc、各 cpu 的 enable-method），把安全段写进 /memreserve/ 交给 EL3 独占，并把服务端 SYSTEM_RESET 用的 TOPCRM 基址抄进安全段；EL1、EL2 入口时目标 DT 原样交给原厂（或不存在）的 EL3 固件。顺带取好 psci_arch_init() 要用的 GIC 基址：控制 DT 没有可用的 arm,gic-v3 节点时报错中止引导（返回错误由 image_setup_libfdt 报出），否则内核起来后收不到任何中断、卡死且没有线索。
+ * PSCI 服务端的每核表（zx279131.h 的 struct zx279131_psci_cpu）取自控制 DT 的 /cpus：device_type = "cpu" 且没被禁用的节点各一项，reg 是 MPIDR 的亲和域（/cpus 的 #address-cells 为 1 或 2）。只收一个簇（Aff1–Aff3 为 0）、Aff0 小于 CONFIG_ARMV8_PSCI_NR_CPUS 的核：psci.S 按 Aff0 给每核分一块安全栈，超出就落到栈区之外。启动核（当前 MPIDR）必须在表里，填 ON；它不在掩膜 ROM 里，parked 填 1。其余核填 OFF，enable-method = "spin-table" 时放行邮箱取 cpu-release-addr，没有的话那颗核的 CPU_ON 回 INTERNAL_FAILURE（这里打印一行）。控制 DT 没有 /cpus 时只登记启动核。控制 DT 与实际的核对不上（reg 越界、重复、启动核不在表里）时报错，由 psci_update_dt() 中止引导。
+ */
+static int zx279131_psci_fill_cpus(void)
+{
+	struct zx279131_psci_cpu *cpus = zx279131_psci_cpus;
+	ofnode parent = ofnode_path("/cpus"), node;
+	u64 self, mpidr;
+	u32 cells, reg, n = 0, i;
+	bool have_self = false;
+
+	asm volatile("mrs %0, mpidr_el1" : "=r" (self));
+	self &= ZX279131_MPIDR_AFF_MASK;
+	memset(cpus, 0, sizeof(zx279131_psci_cpus));
+	if (!ofnode_valid(parent)) {
+		cpus[0].mpidr = self;
+		cpus[0].state = PSCI_AFFINITY_LEVEL_ON;
+		cpus[0].parked = 1;
+		zx279131_psci_ncpus = 1;
+		printf("PSCI: control DT has no /cpus, only the boot CPU is known; CPU_ON for any other CPU returns INVALID_PARAMETERS\n");
+		return 0;
+	}
+	/* 缺省值取 DT 规范的 2（Devicetree Specification v0.4 §2.3.5） */
+	cells = ofnode_read_u32_default(parent, "#address-cells", 2);
+	if (cells != 1 && cells != 2) {
+		printf("PSCI: /cpus has #address-cells = %u in the control DT, expected 1 or 2\n", cells);
+		return -EINVAL;
+	}
+	ofnode_for_each_subnode(node, parent) {
+		const char *type = ofnode_read_string(node, "device_type");
+		const char *method;
+
+		if (!type || strcmp(type, "cpu") || !ofnode_is_enabled(node))
+			continue;
+		if (cells == 1 ? ofnode_read_u32(node, "reg", &reg) : ofnode_read_u64(node, "reg", &mpidr)) {
+			printf("PSCI: %s in the control DT has no usable reg\n", ofnode_get_name(node));
+			return -EINVAL;
+		}
+		if (cells == 1)
+			mpidr = reg;
+		if ((mpidr & ~0xffULL) || mpidr >= CONFIG_ARMV8_PSCI_NR_CPUS) {
+			printf("PSCI: %s has MPIDR affinity %#llx; only one cluster with Aff0 < %d is supported (one secure stack per Aff0)\n", ofnode_get_name(node), (unsigned long long)mpidr, CONFIG_ARMV8_PSCI_NR_CPUS);
+			return -EINVAL;
+		}
+		for (i = 0; i < n; i++) {
+			if (cpus[i].mpidr == mpidr) {
+				printf("PSCI: MPIDR affinity %#llx appears twice under /cpus in the control DT\n", (unsigned long long)mpidr);
+				return -EINVAL;
+			}
+		}
+		cpus[n].mpidr = mpidr;
+		if (mpidr == self) {
+			cpus[n].state = PSCI_AFFINITY_LEVEL_ON;
+			cpus[n].parked = 1;
+			have_self = true;
+		} else {
+			cpus[n].state = PSCI_AFFINITY_LEVEL_OFF;
+			method = ofnode_read_string(node, "enable-method");
+			if (!method || strcmp(method, "spin-table") || ofnode_read_u64(node, "cpu-release-addr", &cpus[n].release) || !cpus[n].release) {
+				cpus[n].release = 0;
+				printf("PSCI: %s has no spin-table cpu-release-addr in the control DT, CPU_ON for it will fail\n", ofnode_get_name(node));
+			} else if (cpus[n].release & 7) {
+				/* 掩膜 ROM 按 64 位读邮箱，CPU_ON 按 64 位写（writeq）；MMU 关着时非对齐访问会触发对齐异常 */
+				printf("PSCI: %s has cpu-release-addr %#llx that is not 8-byte aligned in the control DT\n", ofnode_get_name(node), (unsigned long long)cpus[n].release);
+				return -EINVAL;
+			}
+		}
+		n++;
+	}
+	if (!have_self) {
+		printf("PSCI: boot CPU (MPIDR affinity %#llx) is not under /cpus in the control DT\n", (unsigned long long)self);
+		return -EINVAL;
+	}
+	zx279131_psci_ncpus = n;
+	return 0;
+}
+
+/* SYSTEM_OFF 要停的看门狗：控制 DT 里没被禁用的 zte,zx279131-watchdog 节点，最多 ZX279131_PSCI_MAX_WDTS 颗，多了报错（漏停的那颗到期会把关机变成重启） */
+static int zx279131_psci_fill_wdts(void)
+{
+	ofnode node = ofnode_null();
+	fdt_addr_t addr;
+	u32 n = 0;
+
+	memset(zx279131_psci_wdt, 0, sizeof(zx279131_psci_wdt));
+	while (node = ofnode_by_compatible(node, "zte,zx279131-watchdog"), ofnode_valid(node)) {
+		if (!ofnode_is_enabled(node))
+			continue;
+		addr = ofnode_get_addr(node);
+		if (addr == FDT_ADDR_T_NONE || n == ZX279131_PSCI_MAX_WDTS) {
+			printf("PSCI: watchdog %s in the control DT %s\n", ofnode_get_name(node), addr == FDT_ADDR_T_NONE ? "has no usable reg" : "is beyond the " __stringify(ZX279131_PSCI_MAX_WDTS) " that SYSTEM_OFF can stop");
+			return -EINVAL;
+		}
+		zx279131_psci_wdt[n++] = addr;
+	}
+	return 0;
+}
+
+/*
+ * 引导 OS 前改写目标 DT（boot_jump_linux 之前，经 arch/arm/lib/bootm-fdt.c）。只在 EL3 起作用，与 armv8_setup_psci() 同一判据：EL3 时 PSCI 由 U-Boot 自己的服务端（psci.c）提供，要把目标 DT 的 psci 节点改成它（fdt_psci：method smc、各 cpu 的 enable-method），把安全段写进 /memreserve/ 交给 EL3 独占，并把服务端要用的 TOPCRM 基址、每核表与看门狗基址填进安全段（控制 DT 与实际的核对不上时报错中止引导）；EL1、EL2 入口时目标 DT 原样交给原厂（或不存在）的 EL3 固件。顺带取好 psci_arch_init() 要用的 GIC 基址：控制 DT 没有可用的 arm,gic-v3 节点时报错中止引导（返回错误由 image_setup_libfdt 报出），否则内核起来后收不到任何中断、卡死且没有线索。
  */
 int psci_update_dt(void *fdt)
 {
@@ -148,6 +247,11 @@ int psci_update_dt(void *fdt)
 		return 0;
 
 	zx279131_psci_topcrm = zx279131_topcrm_base();
+	ret = zx279131_psci_fill_cpus();
+	if (!ret)
+		ret = zx279131_psci_fill_wdts();
+	if (ret)
+		return ret;
 	gic = ofnode_by_compatible(ofnode_null(), "arm,gic-v3");
 	zx279131_gicd = ofnode_valid(gic) ? ofnode_get_addr_index(gic, 0) : FDT_ADDR_T_NONE;
 	zx279131_gicr = ofnode_valid(gic) ? ofnode_get_addr_size_index(gic, 1, &zx279131_gicr_size) : FDT_ADDR_T_NONE;
@@ -162,7 +266,7 @@ int psci_update_dt(void *fdt)
 }
 
 /*
- * armv8_setup_psci() 在交给 OS 前、只在 EL3 调它（cleanup_before_linux() 之后，MMU 与 D-cache 已关）：做 GICv3 的安全侧初始化（zx279131.h；分发器与重分发器只在 GICD_CTLR.DS=0 时做，F7610M 真机实测 DS=1，只做本核 CPU 接口），时机与原厂 PSCI 的 “init psci ok” 相同。CPU 没有 GIC 系统寄存器接口（ID_AA64PFR0_EL1.GIC 为 0）时照原厂不做。CPU_ON 实现之后，次级核的入口还要做 zx279131_gic_secure_percpu()。
+ * armv8_setup_psci() 在交给 OS 前、只在 EL3 调它（cleanup_before_linux() 之后，MMU 与 D-cache 已关）：做 GICv3 的安全侧初始化（zx279131.h；分发器与重分发器只在 GICD_CTLR.DS=0 时做，F7610M 真机实测 DS=1，只做本核 CPU 接口），时机与原厂 PSCI 的 “init psci ok” 相同。CPU 没有 GIC 系统寄存器接口（ID_AA64PFR0_EL1.GIC 为 0）时照原厂不做。次级核的本核 CPU 接口由 PSCI 的次级核入口做（psci.c 的 zx279131_psci_cpu_init）；DS=0 时它的重分发器已在这里随启动核一起做完。
  * 基址由 psci_update_dt() 取好；没经过它的引导路径（bootvx 与 VxWorks 的 bootm 也调 armv8_setup_psci()，但不走 arch_fixup_fdt）基址是 0，这里拒绝继续，不往物理地址 0 写。初始化失败（等待超时、重分发器区里没见到 Last）同样拒绝：交出去的内核收不到中断，只会在后面卡死、没有线索。拒绝走 panic()，按配置整机复位回原厂或停住等看门狗。
  */
 void psci_arch_init(void)
