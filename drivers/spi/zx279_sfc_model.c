@@ -15,10 +15,14 @@
 #include "zx279_sfc_model.h"
 
 /*
- * 模型自己的寄存器偏移与位域：直接取自原厂 ZX279131 内核的反汇编（函数地址见 zx279_sfc.h 各处的注释：spifc_start、spifc_config_cmd、nand_get_feature、nand_page_load、spifc_read_fifo、spifc_write_fifo），不引用 zx279_sfc.h 的宏——驱动与模型共用同一个宏的话，两边一起写错就互相抵消、测试看不出来；用各写各的字面值，执行器的常量写错了模型这头就对不上。
+ * 模型自己的寄存器偏移与位域：直接取自原厂 ZX279131 内核、U-Boot 与 bootrom 的反汇编（地址见 zx279_sfc.h 各处的注释：spifc_start、spifc_config_cmd、nand_get_feature、nand_page_load、spifc_read_fifo、spifc_write_fifo、原厂 U-Boot 的 SPI NAND 初始化），不引用 zx279_sfc.h 的宏——驱动与模型共用同一个宏的话，两边一起写错就互相抵消、测试看不出来；用各写各的字面值，执行器的常量写错了模型这头就对不上。
  */
 #define V_CTRL			0x04
 #define V_TRIGGER		0x08
+#define V_TRIGGER_ENABLE	0x00000001U	/* 初始化与每次操作开头读改写或上 1 */
+#define V_TRIGGER_BIT1		0x00000002U	/* 初始化自旋等它（原厂 U-Boot 文件偏移 0x26a88–0x26a8c 的 tbz #1） */
+#define V_REG_24		0x24
+#define V_REG_24_FIELD		0x00030000U	/* 原厂 U-Boot 文件偏移 0x26a94 的 and 0xfffcffff 与 0x26aa0 的 orr 0x10000 只动 [17:16] */
 #define V_CFG			0x0c
 #define V_MODE			0x10
 #define V_FORMAT		0x14
@@ -33,7 +37,7 @@
 #define V_CTRL_START		0x00000001U	/* spifc_start：读改写或上 1 */
 #define V_STATUS_DONE		0x00000001U	/* 各处 tbz #0 自旋 */
 #define V_STATUS_ERROR_BIT1	0x00000002U	/* nand_get_feature/nand_page_load 的 tbnz #1 */
-#define V_STATUS_ERRORS		0x00000036U	/* 同族 ZX279133 的出错位组，bit1 已在原厂核对 */
+#define V_STATUS_ERRORS		0x00000036U	/* bootrom 0x202b68 等到完成位后用 0x36 判失败 */
 #define V_CFG_CLEAR_FIFO	0x0001c440U	/* 读改写或上 0xc440 | 1<<16 */
 #define V_MODE_DATA_OUT		0x01U		/* spifc_config_cmd：w0<<1 是读、w5 是写，位 0 写数据 */
 #define V_MODE_DATA_IN		0x02U
@@ -85,7 +89,8 @@ static const struct nand_cmd nand_cmds[] = {
 
 struct zx_sfc_model {
 	/* 寄存器组 */
-	u32 ctrl, trigger, cfg, mode, format, length, address, command, irq_enable, status;
+	u32 ctrl, trigger, cfg, mode, format, length, address, command, reg24, irq_enable, status;
+	bool trigger_bit1_stuck;
 	/* FIFO：prefill 是 START 之前塞进来的字，START 时并入 txbuf */
 	u32 prefill[ZX_SFC_MODEL_FIFO_WORDS];
 	unsigned int prefill_words;
@@ -319,6 +324,8 @@ static void model_start(struct zx_sfc_model *m)
 	const struct nand_cmd *c = find_cmd(opcode);
 	u32 len = dir ? (m->length & 0xffff) + 1 : 0;
 
+	if (!(m->trigger & V_TRIGGER_ENABLE))
+		violation(m, "START with TRIGGER bit0 (enable) clear", m->trigger);
 	m->started = true;
 	m->status &= ~(V_STATUS_DONE | V_STATUS_ERRORS);
 	m->rxlen = m->rxpos = 0;
@@ -431,6 +438,8 @@ u32 zx_sfc_model_rd(void *ctx, unsigned int reg)
 		return m->address;
 	case V_COMMAND:
 		return m->command;
+	case V_REG_24:
+		return m->reg24;
 	case V_IRQ_ENABLE:
 		return m->irq_enable;
 	case V_STATUS:
@@ -473,7 +482,10 @@ void zx_sfc_model_wr(void *ctx, unsigned int reg, u32 value)
 		}
 		break;
 	case V_TRIGGER:
-		m->trigger = value;
+		/* bit1 不看写入值：跟着 bit0（真机读数 0x3），故障开关打开时一直是 0 */
+		m->trigger = value & ~V_TRIGGER_BIT1;
+		if ((value & V_TRIGGER_ENABLE) && !m->trigger_bit1_stuck)
+			m->trigger |= V_TRIGGER_BIT1;
 		break;
 	case V_CFG:
 		m->cfg = value;
@@ -498,6 +510,12 @@ void zx_sfc_model_wr(void *ctx, unsigned int reg, u32 value)
 		break;
 	case V_COMMAND:
 		m->command = value;
+		break;
+	case V_REG_24:
+		/* 原厂两步读改写都只动 [17:16]：别的位变了就是没读改写 */
+		if ((value ^ m->reg24) & ~V_REG_24_FIELD)
+			violation(m, "+0x24 written with bits outside [17:16] changed (not read-modify-write)", value);
+		m->reg24 = value;
 		break;
 	case V_IRQ_ENABLE:
 		m->irq_enable = value;
@@ -535,6 +553,7 @@ struct zx_sfc_model *zx_sfc_model_new(void)
 	if (!m)
 		return NULL;
 	m->ctrl = ZX_SFC_MODEL_CTRL_RESET;
+	m->reg24 = ZX_SFC_MODEL_REG24_INITIAL;
 	m->feat_a0 = 0x7c;	/* 上电缺省：块保护全开，spi-nand 核心初始化时会写 0 解锁 */
 	m->feat_b0 = 0x10;	/* ECC_EN */
 	memset(m->cache, 0xff, sizeof(m->cache));
@@ -555,6 +574,15 @@ void zx_sfc_model_free(struct zx_sfc_model *m)
 void zx_sfc_model_set_fifo_count_mode(struct zx_sfc_model *m, int mode)
 {
 	m->count_mode = mode;
+}
+
+void zx_sfc_model_set_trigger_bit1_stuck(struct zx_sfc_model *m, bool stuck)
+{
+	m->trigger_bit1_stuck = stuck;
+	if (!stuck && (m->trigger & V_TRIGGER_ENABLE))
+		m->trigger |= V_TRIGGER_BIT1;
+	else
+		m->trigger &= ~V_TRIGGER_BIT1;
 }
 
 const struct zx_sfc_model_stats *zx_sfc_model_get_stats(const struct zx_sfc_model *m)

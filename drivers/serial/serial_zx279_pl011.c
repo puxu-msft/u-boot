@@ -5,9 +5,9 @@
  * 设备树属性：
  *   compatible       "zte,zx279131-uart"（与本仓 OpenWrt 的设备树同名；原厂 DT 写作 "zte,pl011-uart"）
  *   reg              寄存器基址（原厂 DT：0x10d0d000）
- *   clock-frequency  UART 输入时钟，用来算波特率除数；skip-init 时不用
+ *   clock-frequency  UART 输入时钟，用来算波特率除数；skip-init 时不用（ZX279131 是 25 MHz：原厂 bootrom 与原厂 U-Boot 写死的除数 IBRD=13、FBRD=36 按它算，真机快照与 115200 实收为证）
  *   clocks           可选，给了就用 clk 框架取频率（优先于 clock-frequency）
- *   skip-init        不动串口配置（波特率、使能位都保持上一级设好的）：内存加载验收时 U-Boot 是被原厂 Linux 交接进来的，串口已是 115200 8N1，原厂 DT 又没有给出这颗 UART 的输入时钟，保持原样最稳
+ *   skip-init        可选：不动串口配置（波特率、使能位都保持上一级设好的），给输入时钟未知的板子用
  */
 
 #include <asm/global_data.h>
@@ -38,18 +38,35 @@ static inline void zx_uart_wr(void __iomem *base, unsigned int reg, u32 val)
 	writel(val, base + reg);
 }
 
+/*
+ * 关掉串口改配置之前等上一级留在发送 FIFO 里的字节发完：上一级（原厂 U-Boot 的 putc、clean-entry 存根、调试串口）只等 TXFF 就返回，最后几十个字节可能还在 FIFO 里，这时清 CR 会把它们截掉。判据同 pending(output)：忙（0x300）或 TXFF。
+ * 上限按次数：这时可能还没有可用的计时（调试串口在最早期就初始化），读 FR 一次至少几十纳秒，ZX_UART_DRAIN_POLLS 次远长于 115200 下发完 32 字节 FIFO 的约 3 ms；到上限还忙就照常往下改，不卡住启动。
+ */
+#define ZX_UART_DRAIN_POLLS	2000000
+
+static void zx_uart_drain(void __iomem *base)
+{
+	u32 n;
+
+	for (n = 0; n < ZX_UART_DRAIN_POLLS; n++)
+		if (!(zx_uart_rd(base, ZX_UART_FR) & (ZX_UART_FR_BUSY_MASK | ZX_UART_FR_TXFF)))
+			return;
+}
+
+/* 写入次序与取值照原厂 U-Boot（serial_zx279_pl011.h 的出处 (4)）：+0x08=0、CR=0、IBRD、FBRD、LCRH（写 LCRH 才把除数锁进去）、IMSC=0、CR=UARTEN|TXE|RXE */
 static void zx_uart_hw_setup(void __iomem *base, u32 clock, u32 baud)
 {
 	u32 ibrd, fbrd;
 
-	/* 先关掉再改：与 pl01x 驱动同序 */
+	zx_uart_drain(base);
+	zx_uart_wr(base, ZX_UART_REG_08, 0);
 	zx_uart_wr(base, ZX_UART_CR, 0);
 	if (zx_uart_divisors(clock, baud, &ibrd, &fbrd)) {
 		zx_uart_wr(base, ZX_UART_IBRD, ibrd);
 		zx_uart_wr(base, ZX_UART_FBRD, fbrd);
 	}
-	/* 写 LCRH 才会把 IBRD/FBRD 锁进去 */
 	zx_uart_wr(base, ZX_UART_LCRH, ZX_UART_LCRH_WLEN_8 | ZX_UART_LCRH_FEN);
+	zx_uart_wr(base, ZX_UART_IMSC, 0);
 	zx_uart_wr(base, ZX_UART_CR, ZX_UART_CR_UARTEN | ZX_UART_CR_TXE | ZX_UART_CR_RXE);
 }
 

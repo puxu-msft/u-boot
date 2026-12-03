@@ -4,7 +4,8 @@
  *
  * 寄存器图、位域、“操作 → 寄存器值”的编码、刷写红线门与按原厂序列写成的执行器都在 zx279_sfc.h（含出处与逐项核对状态，主机侧自测与 QEMU 变体里的软件模型共用同一份）；本文件只是 SPI-MEM / 驱动模型的外壳：把 spi_mem_op 转成执行器的输入、接上 readl/writel/udelay、从设备树取红线配置、从环境变量 redline_ack 取放行开关，并在红线门拒绝或放行时打印清单。
  *
- * 本版不动时钟、复位与片选路由：这些在原厂启动链（bootROM、原厂 U-Boot）里已经配好，内存加载验收（U-Boot 作为 payload 由原厂 Linux 交接进来）时原样继承。ZX279133 的 Linux 驱动经 syscon 写 LSP 寄存器 0x2c 的 bit29 选片选，ZX279131 的片选路由没有核对（原厂 4.1.25 内核的 zte_spifc_dt_probe/spifcnand_nand_int 里没有这类写），独立启动前必须核对——见 devices/openwrt/zte-f7610m/tools/u-boot/README.md 的“缺口与路线图”。
+ * probe 时照原厂 U-Boot 的 SPI NAND 初始化使能一次控制器（TRIGGER 与 +0x24，见 zx279_sfc.h 的 zx_sfc_init）；原厂在它之前写的三笔 pinmux 由板级代码做。
+ * 不写时钟、复位与片选路由，与原厂各级相同：bootrom、原厂 U-Boot、原厂内核都不写 SFC 的时钟与复位，也不写 lsp0crpm 的任何地址。ZX279133 的 Linux 驱动经 syscon 写 LSP 寄存器 0x2c 的 bit29 选片选，这条不适用于 ZX279131：它的 lsp0crpm +0x2c 是定时器的时钟寄存器，照搬会改到定时器。出处见 devices/openwrt/zte-f7610m/tools/u-boot/README.md 硬件事实核对表的“SFC 时钟、复位、片选路由”一行。
  *
  * 设备树属性：
  *   compatible               "zte,zx279131-sfc"（与本仓 OpenWrt 的设备树同名；原厂 DT 写作 "zte,ZX279131-spifc"）
@@ -269,6 +270,13 @@ static int zx279_sfc_probe(struct udevice *dev)
 	priv->io.wr = zx279_sfc_wr;
 	priv->io.delay_us = zx279_sfc_delay_us;
 #endif
+	/* 照原厂 U-Boot 的 SPI NAND 初始化使能控制器（序列与出处见 zx279_sfc.h 的 zx_sfc_init） */
+	ret = zx_sfc_init(&priv->io);
+	if (ret) {
+		dev_err(dev, "controller enable failed: TRIGGER bit1 did not come up within %d polls of 1 us after setting bit0 (TRIGGER=0x%08x)\n",
+			ZX_SFC_ENABLE_POLLS, priv->io.rd(priv->io.ctx, ZX_SFC_TRIGGER));
+		return ret;
+	}
 	return 0;
 }
 

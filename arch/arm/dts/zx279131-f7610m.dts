@@ -43,6 +43,12 @@
 			reg = <0x0 0x10e10000 0x0 0x1000>;
 		};
 
+		/* 引脚复用。U-Boot 只用它写 SPI NAND 的三笔（board/zte/f7610m/f7610m.c 的 board_init），没有驱动绑定它。原厂 DT 第 160–162 行写作 pinmux@0x10e20000、compatible = "zte,zx279131-pinmux" */
+		pinmux: pinctrl@10e20000 {
+			compatible = "zte,zx279131-pinmux";
+			reg = <0x0 0x10e20000 0x0 0x1000>;
+		};
+
 		/* GICv3 的分发器与重分发器（两颗核）。U-Boot 不用中断，只在 pure EL3 交给 OS 前做安全侧初始化（psci_arch_init()，序列见 arch/arm/mach-zx279/zx279131/zx279131.h）。原厂 DT 写作 interrupt-controller@00500000，在根节点下 */
 		gic: interrupt-controller@500000 {
 			compatible = "arm,gic-v3";
@@ -53,8 +59,7 @@
 		uart0: serial@10d0d000 {
 			compatible = "zte,zx279131-uart";
 			reg = <0x0 0x10d0d000 0x0 0x1000>;
-			/* 内存加载验收时串口是被原厂 Linux 交接过来的，已是 115200 8N1：保持原样，不去猜输入时钟；独立启动要自己配波特率时去掉 skip-init，并核对 clock-frequency（25 MHz 取自同族 ZX279133 的 DT，ZX279131 没有核对） */
-			skip-init;
+			/* 输入时钟 25 MHz：原厂 bootrom 与原厂 U-Boot 写死的除数 IBRD=13、FBRD=36 按它算，真机 lsp0crpm +0x34 的时钟源位（bit9）读 0、按这组除数 115200 收发正常；驱动在 probe 时照原厂 U-Boot 的序列重配一遍 */
 			clock-frequency = <25000000>;
 			bootph-all;
 		};

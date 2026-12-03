@@ -19,8 +19,11 @@ endchoice
 
 config ZX279131
 	bool
+	select ARMV8_SET_SMPEN
 	help
 	  The Sanechips ZX279131 SoC: selected by the boards built on it, builds the SoC code in arch/arm/mach-zx279/zx279131/.
+
+	  SMPEN is set explicitly at EL3 instead of being inherited: the vendor boot chain never writes CPUECTLR_EL1 (the value found at the vendor prompt, SMPEN=1, is inferred to come from the mask ROM by elimination; the mask ROM itself was not checked), so a different first stage would leave it at its reset value 0.
 
 config SYS_VENDOR
 	default "zte" if TARGET_ZTE_F7610M

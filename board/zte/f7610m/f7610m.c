@@ -5,6 +5,8 @@
  */
 
 #include <asm/global_data.h>
+#include <asm/io.h>
+#include <dm/ofnode.h>
 #include <fdt_support.h>
 #include <init.h>
 #include <linux/errno.h>
@@ -12,10 +14,30 @@
 
 DECLARE_GLOBAL_DATA_PTR;
 
+/*
+ * SPI NAND 的引脚复用，照原厂 U-Boot 的 SPI NAND 初始化（原厂 u-boot 分区文件偏移 0x26a34–0x26a78，在使能 SFC 之前）：+0x14 读改写或上 0x0aaa0000，+0x98 = 0x0086184a，+0x9c = 0x0000a2a1。各位含义没有原厂文档，只按序列照写。经原厂 U-Boot 接力进来时它已写过（真机快照读到的正是这组值，devices/openwrt/zte-f7610m 的 tools/u-boot/README.md 硬件事实核对表），再写一遍结果不变。控制 DT 没有 zte,zx279131-pinmux 节点（QEMU 变体）时不写。
+ */
+#define F7610M_PINMUX_SPI_NAND_14_SET	0x0aaa0000
+#define F7610M_PINMUX_SPI_NAND_98	0x0086184a
+#define F7610M_PINMUX_SPI_NAND_9C	0x0000a2a1
+
+static void f7610m_spi_nand_pinmux(void)
+{
+	ofnode node = ofnode_by_compatible(ofnode_null(), "zte,zx279131-pinmux");
+	fdt_addr_t base = ofnode_valid(node) ? ofnode_get_addr(node) : FDT_ADDR_T_NONE;
+
+	if (base == FDT_ADDR_T_NONE)
+		return;
+	setbits_le32((void *)(uintptr_t)(base + 0x14), F7610M_PINMUX_SPI_NAND_14_SET);
+	writel(F7610M_PINMUX_SPI_NAND_98, (void *)(uintptr_t)(base + 0x98));
+	writel(F7610M_PINMUX_SPI_NAND_9C, (void *)(uintptr_t)(base + 0x9c));
+}
+
 int board_init(void)
 {
 	/* 启动参数区：DRAM 起点之上 0x100，Linux booti 不用它，留给需要的老接口 */
 	gd->bd->bi_boot_params = gd->ram_base + 0x100;
+	f7610m_spi_nand_pinmux();
 
 	return 0;
 }

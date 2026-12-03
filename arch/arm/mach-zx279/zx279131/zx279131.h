@@ -32,18 +32,20 @@ uintptr_t zx279131_topcrm_base(void);
 extern uintptr_t zx279131_psci_topcrm;
 
 /*
- * GICv3 的安全侧初始化，照原厂 PSCI（原厂 u-boot 分区文件偏移 0x3beb8 与 0x3bf80；原厂只在引导 OS 的路径上、交给内核之前执行，所以按原厂代码推断提示符下还没做过，真机未读 GIC 寄存器核实）。写的内容与原厂相同，次序与等待按 GICv3 规范（IHI0069G §12.9.4）补齐（“ARE 先于组使能”这一段与 TF-A 的 gicv3_distif_init 同序）：
+ * GICv3 的安全侧初始化，照原厂 PSCI（原厂 u-boot 分区文件偏移 0x3beb8 与 0x3bf80；原厂在引导 OS 的路径上、交给内核之前执行）。
+ * 只在 GIC 是双安全态（GICD_CTLR.DS=0）时做分发器与重分发器这两部分：那时中断复位后在安全的组 0，非安全的 OS 改不了分组，只能由 EL3 分好。DS=1（单安全态：GIC 没有安全扩展，或安全扩展被关掉）时这两部分一笔都不写：分组、重分发器唤醒与组使能非安全的 OS 自己能做、Linux 也自己做（drivers/irqchip/irq-gic-v3.c 的 gic_dist_init、gic_cpu_init、gic_enable_redist），GICD_CTLR 的 bit2、bit5 这时又是 RES0。F7610M 真机实测 DS=1（原厂提示符下 GICD_CTLR=0x53，devices/openwrt/zte-f7610m 的 docs/06-SECURE-BOOT-UNLOCK.md §4.5“实测”）；DS 的来源未定（GIC 只有单安全态，或掩膜 ROM 以安全身份置位；GICD_TYPER.SecurityExtn 在 DS=1 时读 0，区分不了），所以这里运行时读 DS 决定，不按芯片写死。DS=0 时写的内容与原厂相同，次序与等待按 GICv3 规范（IHI0069G §12.9.4）补齐（“ARE 先于组使能”这一段与 TF-A 的 gicv3_distif_init 同序）：
  *   分发器：GICD_CTLR.ARE_S 没置位时（GIC-500 编进了 GICv2 兼容时复位后可写），读改写先清掉三个组使能、等 RWP，再置上 ARE_S|ARE_NS、等 RWP，其余位保留——ARE 从 0 变 1 时组使能必须都是 0，否则 UNPREDICTABLE，ARE 从 1 变 0 同样 UNPREDICTABLE，所以不整值写；只看 ARE_S：它是 1 时 ARE_NS 读恒为 1，单安全态（DS=1）视图里这一位就是 ARE。ARE_S 生效前 GICR_IGROUPR0 是 RES0，写了不算数。原厂一次写 0x37、不等 RWP。
  *   SPI 全部设成非安全组 1（GICD_IGROUPRn 全 1、GICD_IGRPMODRn 全 0）。原厂的循环写 IGROUPR1..IGROUPR(ITLinesNumber-1)、ITLinesNumber 为 1 时一个不写，按 GICv3 规范少了最后 32 个 SPI；这里照规范写到 IGROUPR(ITLinesNumber)，多设成非安全组 1 的只是原厂也没让安全世界用的中断。
  *   重分发器（每个核一个，原厂按 GICR_TYPER 逐个走到 Last）：清 GICR_WAKER.ProcessorSleep 并等 ChildrenAsleep 清零，SGI/PPI 设成非安全组 1（GICR_IGROUPR0 全 1、GICR_IGRPMODR0 全 0）；帧距 128 KiB，带 VLPI 帧（GICR_TYPER.VLPIS）时 256 KiB。遍历不越过控制 DT 给的重分发器区。
  *   最后 GICD_CTLR = 0x37（ARE_S、ARE_NS、EnableGrp0、EnableGrp1NS、EnableGrp1S），等 RWP。
  *   本核的 CPU 接口（zx279131_gic_secure_percpu）：ICC_SRE_EL3 |= SRE | Enable（EL2 才能用 ICC_SRE_EL2），ICC_CTLR_EL3 = 0。
- * 不做的话中断分组停在复位值（规范 §12.9.13、§12.11.12：GICD_IGROUPR<n>（n>0，即 SPI）热复位为 0 即安全组 0，GICD_IGROUPR0 与 GICR_IGROUPR0 热复位为 UNKNOWN），非安全的 Linux 改不了分组，收不到定时器与外设中断。必须在 EL3 执行（ICC_*_EL3 与安全视图的 GICD_CTLR），且只在 CPU 有 GIC 系统寄存器接口时执行（ID_AA64PFR0_EL1.GIC 非 0，原厂同样先判这一位）。
+ * DS=0 时不做的话中断分组停在复位值（规范 §12.9.13、§12.11.12：GICD_IGROUPR<n>（n>0，即 SPI）热复位为 0 即安全组 0，GICD_IGROUPR0 与 GICR_IGROUPR0 热复位为 UNKNOWN），非安全的 Linux 改不了分组，收不到定时器与外设中断。本核 CPU 接口那部分两种安全态都做：ICC_SRE_EL3.Enable 决定 EL2 能不能用 ICC_SRE_EL2，只有 EL3 写得了。必须在 EL3 执行（ICC_*_EL3 与安全视图的 GICD_CTLR），且只在 CPU 有 GIC 系统寄存器接口时执行（ID_AA64PFR0_EL1.GIC 非 0，原厂同样先判这一位）。
  * 每次等待最多读 ZX279131_GIC_POLL_LIMIT 次（此时 MMU 已关、没有可用的计时），超了返回 -ETIMEDOUT；重分发器区走完还没见到 Last 返回 -EINVAL。
  */
 #define ZX279131_GICD_CTLR_ENABLES	0x7			/* EnableGrp0、EnableGrp1NS、EnableGrp1S */
 #define ZX279131_GICD_CTLR_ARE_S	BIT(4)
 #define ZX279131_GICD_CTLR_ARE		(BIT(4) | BIT(5))	/* ARE_S、ARE_NS */
+#define ZX279131_GICD_CTLR_DS		BIT(6)
 #define ZX279131_GICD_CTLR_SECURE	0x37
 #define ZX279131_GICD_CTLR_RWP		BIT(31)
 #define ZX279131_GICR_WAKER_SLEEP	BIT(1)
@@ -71,6 +73,8 @@ static __always_inline int zx279131_gic_secure_init(uintptr_t gicd, uintptr_t gi
 	u32 ctlr = readl((void *)(gicd + GICD_CTLR));
 	u32 typer, i;
 
+	if (ctlr & ZX279131_GICD_CTLR_DS)
+		return 0;
 	if (!(ctlr & ZX279131_GICD_CTLR_ARE_S)) {
 		ctlr &= ~(ZX279131_GICD_CTLR_ENABLES | ZX279131_GICD_CTLR_RWP);
 		writel(ctlr, (void *)(gicd + GICD_CTLR));

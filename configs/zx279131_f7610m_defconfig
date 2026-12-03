@@ -2,6 +2,7 @@
 # 内存加载通道约定（权威描述与载入区避让窗口见 devices/openwrt/zte-f7610m/tools/u-boot/README.md）：载入基址 0x88000000（2 MiB 对齐），映像头 text_offset 0x80000，入口 = 0x88080000 = CONFIG_TEXT_BASE；映像位置无关（POSITION_INDEPENDENT）、初始栈相对 BSS（INIT_SP_RELATIVE，+0x80000），映像头的 image_size 已含这块，所以载到 4 KiB 对齐、且不压住自己重定位去处与原厂在用内存的地址都能跑；入口时 MMU 关、DDR 已由原厂初始化，不训练 DDR、不整机复位。
 CONFIG_ARM=y
 CONFIG_ARCH_ZX279=y
+CONFIG_COUNTER_FREQUENCY=25000000
 CONFIG_TEXT_BASE=0x88080000
 CONFIG_SYS_MALLOC_F_LEN=0x4000
 CONFIG_ENV_SOURCE_FILE="f7610m"

@@ -99,7 +99,7 @@ int dram_init_banksize(void)
 }
 
 /*
- * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（u-boot,handoff-record：起点与长度）第一个字写魔数 u-boot,handoff-marker-magic，并把缓存写回 DRAM——整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。整机复位之后 DDR 内容是否保留（原厂启动链会不会重新训练、清零）没有验证。
+ * 回原厂前的“U-Boot 起来了”标记：往 DT 的交接记录区（u-boot,handoff-record：起点与长度）第一个字写魔数 u-boot,handoff-marker-magic，并把缓存写回 DRAM——整机复位不保证写回脏的缓存行，不写回的话标记会丢。没接串口时，回原厂后读这个区（record-read.sh）有魔数就证明 U-Boot 跑起来过并走到了 reset（所有 reset 都经过 reset_cpu()，含异常后的复位）。属性缺、记录区不在 DT 内存范围内就不写。整机复位之后 DDR 内容保留已在真机验证：魔数经 TOPCRM 整机复位与原厂 bootrom、TPL 的 DDR 初始化留到了原厂 U-Boot 提示符（devices/openwrt/zte-f7610m 的 tools/uboot-openwrt/run.py --check-uboot-reset）。
  */
 static void zx279131_mark_handoff_record(void)
 {
@@ -162,7 +162,7 @@ int psci_update_dt(void *fdt)
 }
 
 /*
- * armv8_setup_psci() 在交给 OS 前、只在 EL3 调它（cleanup_before_linux() 之后，MMU 与 D-cache 已关）：做 GICv3 的安全侧初始化（zx279131.h），时机与原厂 PSCI 的 “init psci ok” 相同。CPU 没有 GIC 系统寄存器接口（ID_AA64PFR0_EL1.GIC 为 0）时照原厂不做。CPU_ON 实现之后，次级核的入口还要做 zx279131_gic_secure_percpu()。
+ * armv8_setup_psci() 在交给 OS 前、只在 EL3 调它（cleanup_before_linux() 之后，MMU 与 D-cache 已关）：做 GICv3 的安全侧初始化（zx279131.h；分发器与重分发器只在 GICD_CTLR.DS=0 时做，F7610M 真机实测 DS=1，只做本核 CPU 接口），时机与原厂 PSCI 的 “init psci ok” 相同。CPU 没有 GIC 系统寄存器接口（ID_AA64PFR0_EL1.GIC 为 0）时照原厂不做。CPU_ON 实现之后，次级核的入口还要做 zx279131_gic_secure_percpu()。
  * 基址由 psci_update_dt() 取好；没经过它的引导路径（bootvx 与 VxWorks 的 bootm 也调 armv8_setup_psci()，但不走 arch_fixup_fdt）基址是 0，这里拒绝继续，不往物理地址 0 写。初始化失败（等待超时、重分发器区里没见到 Last）同样拒绝：交出去的内核收不到中断，只会在后面卡死、没有线索。拒绝走 panic()，按配置整机复位回原厂或停住等看门狗。
  */
 void psci_arch_init(void)
