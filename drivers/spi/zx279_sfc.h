@@ -177,7 +177,7 @@ static inline void zx_sfc_encode(const struct zx_sfc_op *op, struct zx_sfc_regs 
 /*
  * ---- 刷写红线门 ----
  *
- * 本机的唯一启动入口在 SPI NAND 的前 1 MiB（一级引导 bootrom 与它验签的原厂 U-Boot），写坏只能靠编程器救回，属刷写红线（AGENTS.md 的“刷写红线”）。分区上的 ro 只挡经分区对象走的写，经主设备（mtd 命令的 spi-nand0）整片擦写一样到得了，所以门放在控制器层：SPI NAND 里真正改变存储阵列的只有两种操作，块擦除 D8h 与编程执行 10h，二者的地址都是行地址（= 页号，不含列地址）；行地址落进被保护的字节区间就缺省拒绝（寄存器一个都不碰），并把将触及的块、字节范围与分区名交调用方打印；环境变量 redline_ack=yes 才放行（ENV_IS_NOWHERE，只在本次运行有效，重启即失效）。
+ * 本机的刷写红线区间由设备树 u-boot,redline-ranges 声明（F7615MV3 当前覆盖 mtd1 的 3 MiB 与 mtd3 parameter），写坏只能靠编程器救回，属刷写红线（AGENTS.md 的“刷写红线”）。分区上的 ro 只挡经分区对象走的写，经主设备（mtd 命令的 spi-nand0）整片擦写一样到得了，所以门放在控制器层：SPI NAND 里真正改变存储阵列的只有两种操作，块擦除 D8h 与编程执行 10h，二者的地址都是行地址（= 页号，不含列地址）；行地址落进被保护的字节区间就缺省拒绝（寄存器一个都不碰），并把将触及的块、字节范围与分区名交调用方打印；环境变量 redline_ack=yes 才放行（ENV_IS_NOWHERE，只在本次运行有效，重启即失效）。
  * 区间、页大小与每块页数来自设备树（u-boot,redline-*），缺一个驱动就不 probe：宁可看不到 NAND 也不开着没有门的控制器。覆盖面：主设备、分区、以后的 UBI 一律经过这里。已知边界：绕过 SPI-MEM 直接写本控制器寄存器（mw/mm 命令）或刻意构造非常规操作的不在防护范围，那需要有意为之。
  */
 #define ZX_SFC_NAND_OP_BLOCK_ERASE	0xd8

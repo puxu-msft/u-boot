@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * F7615MV3 的 mtd1 为 3 MiB：bootrom [0,0x20000)、u-boot [0x20000,0x300000)，整段都是唯一启动入口所在存储。
+ * F7615MV3 的 mtd1 为 3 MiB：bootrom [0,0x20000)、u-boot [0x20000,0x300000)，整段都是唯一启动入口所在存储；mtd3 parameter 为 [0x500000,0x700000)，设备身份与配置密钥所在，也是设备 README 声明的红线。
  * SkyHigh S35ML02G300：2048 B 页、64 页/块。保护落在 SFC 控制器层，不能只靠分区的 ro。
  */
 			u-boot,redline-geometry = <2048 64>;
-			u-boot,redline-ranges = <0x00000 0x20000>, <0x20000 0x2e0000>;
-			u-boot,redline-names = "bootrom", "u-boot";
+			u-boot,redline-ranges = <0x00000 0x20000>, <0x20000 0x2e0000>, <0x500000 0x200000>;
+			u-boot,redline-names = "bootrom", "u-boot", "parameter";
