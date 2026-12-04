@@ -10,14 +10,16 @@
  *
  * 计数速率（1024 Hz）：原厂内核 dmesg 打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”，取自 ZX279133 的 32768 Hz 输入除 32；这里写成 DT 的 clock-frequency，不去取时钟（U-Boot 没有这颗 SoC 的 clk 驱动）。
  *
- * 到期动作（复位还是中断）没有取证；内存加载验收时它是兜底：U-Boot 不喂就会到期整机复位回原厂系统。
+ * 到期复位路由：F7615MV3 原厂运行期 DT 给两颗狗分别声明 rst-mask = <&topcrm 0x208 0x10 1> 与 <&topcrm 0x208 0x20 1>，同 SoC 的 ZX279133 Linux 驱动在 probe 里对同一寄存器读改写置位；本驱动在 start 里照做，保留 bit0 的整机复位路由与其它位。未与 F7615MV3 原厂 5.4.196 内核逐指令核对，真机到期复位效果未验。
  *
- * 超时：DT 的 timeout-sec，板级取原厂的 16 秒。喂狗由 wdt 类的周期任务经 schedule() 完成，spi-nand 的每次轮询与 zx279_sfc 的每个操作都会调 schedule()，命令行空等输入时也会调，所以 16 秒够用，不会被长操作饿死；死机或卡死时最迟 16 秒整机复位回原厂。
+ * 超时：DT 的 timeout-sec，板级取原厂的 16 秒。喂狗由 wdt 类的周期任务经 schedule() 完成，spi-nand 的每次轮询与 zx279_sfc 的每个操作都会调 schedule()，命令行空等输入时也会调，所以 16 秒够用，不会被长操作饿死；死机或卡死时最迟 16 秒经已使能的复位路由回原厂系统。
  *
- * stop：只让 U-Boot 不再喂狗，不关硬件——原厂的关闭序列没有取证，而这颗看门狗在 U-Boot 里的用处就是兜底回原厂。wdt_stop() 返回 0 才会注销周期喂狗任务，之后硬件继续计时、到期整机复位；板级的 reset_cpu() 先停喂再写 TOPCRM 的整机复位序列，复位没生效时原地空转，也就不会有人喂狗。
+ * stop：只让 U-Boot 不再喂狗，不关硬件——原厂的关闭序列没有取证，而这颗看门狗在 U-Boot 里的用处就是兜底回原厂。wdt_stop() 返回 0 才会注销周期喂狗任务，之后硬件继续计时、到期经 rst-mask 指定的路由复位；板级 reset_cpu() 写 TOPCRM 的整机复位序列后原地空转，不再调用 schedule()，因此没有周期任务继续喂狗。
  */
 
 #include <dm.h>
+#include <dm/device_compat.h>
+#include <dm/ofnode.h>
 #include <errno.h>
 #include <wdt.h>
 #include <asm/io.h>
@@ -42,8 +44,16 @@
 #define ZX_WDT_READY_TIMEOUT_US	10000
 #define ZX_WDT_EXPIRE_WAIT_US	1500000
 
+enum zx279_lsp1_wdt_type {
+	ZX279_LSP1_WDT_131,
+	ZX279_LSP1_WDT_133,
+};
+
 struct zx279_lsp1_wdt_priv {
 	void __iomem *base;
+	void __iomem *rst;
+	u32 rst_mask;
+	u32 rst_value;
 	u32 rate;
 };
 
@@ -52,6 +62,19 @@ static void zx279_lsp1_wdt_feed(struct zx279_lsp1_wdt_priv *priv, u32 mask)
 	u32 value = readl(priv->base + ZX_WDT_FEED);
 
 	writel(ZX_WDT_KEY | (value ^ mask), priv->base + ZX_WDT_FEED);
+}
+
+/* rst-mask = <&topcrm offset mask enable>；只改本颗狗的掩码位，保留 bit0 复位路由与其它位。 */
+static int zx279_lsp1_wdt_enable_reset(struct zx279_lsp1_wdt_priv *priv)
+{
+	u32 value;
+
+	if (!priv->rst)
+		return 0;
+	value = readl(priv->rst);
+	writel((value & ~priv->rst_mask) | priv->rst_value, priv->rst);
+	value = readl(priv->rst);
+	return (value & priv->rst_mask) == priv->rst_value ? 0 : -EIO;
 }
 
 static int zx279_lsp1_wdt_start(struct udevice *dev, u64 timeout_ms, ulong flags)
@@ -75,6 +98,10 @@ static int zx279_lsp1_wdt_start(struct udevice *dev, u64 timeout_ms, ulong flags
 		/* 没就绪就保持解锁、不上锁：原厂内核的序列也是就绪之后才上锁 */
 		return ret;
 	}
+	/* 先重装并确认就绪，再使能复位路由，避免原厂只屏蔽路由而计数已到期时立即复位。 */
+	ret = zx279_lsp1_wdt_enable_reset(priv);
+	if (ret)
+		return ret;
 	writel(ZX_WDT_KEY | ZX_WDT_LOCKED, priv->base + ZX_WDT_LOCK);
 	return 0;
 }
@@ -112,11 +139,41 @@ static int zx279_lsp1_wdt_stop(struct udevice *dev)
 static int zx279_lsp1_wdt_probe(struct udevice *dev)
 {
 	struct zx279_lsp1_wdt_priv *priv = dev_get_priv(dev);
+	struct ofnode_phandle_args args;
+	fdt_addr_t base;
+	fdt_size_t size;
+	int ret;
 
 	priv->base = dev_read_addr_ptr(dev);
 	if (!priv->base)
 		return -EINVAL;
 	priv->rate = dev_read_u32_default(dev, "clock-frequency", ZX_WDT_DEFAULT_RATE);
+
+	ret = dev_read_phandle_with_args(dev, "rst-mask", NULL, 3, 0, &args);
+	if (ret == -ENOENT) {
+		/* ZX279131 的复位路由由引导程序使能；ZX279133 必须像原厂 DT 一样显式声明。 */
+		if (dev_get_driver_data(dev) == ZX279_LSP1_WDT_133) {
+			dev_err(dev, "missing rst-mask for ZX279133: refusing to leave watchdog reset routing implicit\n");
+			return -EINVAL;
+		}
+		return 0;
+	}
+	if (ret)
+		return ret;
+	if (args.args_count != 3 || !args.args[1] || args.args[2] > 1) {
+		dev_err(dev, "invalid rst-mask = <phandle offset single-bit-mask enable>\n");
+		return -EINVAL;
+	}
+	base = ofnode_get_addr_index(args.node, 0);
+	size = ofnode_get_size(args.node);
+	if (base == FDT_ADDR_T_NONE || args.args[0] > size || size - args.args[0] < 4 ||
+	    (args.args[1] & (args.args[1] - 1))) {
+		dev_err(dev, "rst-mask points outside the reset controller or its mask is not a single bit\n");
+		return -EINVAL;
+	}
+	priv->rst = (void __iomem *)(uintptr_t)(base + args.args[0]);
+	priv->rst_mask = args.args[1];
+	priv->rst_value = args.args[2] ? args.args[1] : 0;
 	return 0;
 }
 
@@ -128,8 +185,8 @@ static const struct wdt_ops zx279_lsp1_wdt_ops = {
 };
 
 static const struct udevice_id zx279_lsp1_wdt_ids[] = {
-	{ .compatible = "zte,zx279131-watchdog" },
-	{ .compatible = "zte,zx279133-watchdog" },
+	{ .compatible = "zte,zx279131-watchdog", .data = ZX279_LSP1_WDT_131 },
+	{ .compatible = "zte,zx279133-watchdog", .data = ZX279_LSP1_WDT_133 },
 	{ }
 };
 
