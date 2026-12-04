@@ -18,6 +18,28 @@
 		bootph-all;
 	};
 
+	/*
+	 * 与真机同一套 /cpus，只有放行地址不同：virt 的 0x204000 落在 pflash 里，写进去不留值（QEMU 11.1.3 实测），所以换成 DT 内存之外的一块 RAM。cpu1 在这里等的环由 tools/uboot-el3-entry/qemu/bootstrap.S 照原厂 MULTIENTRY 环摆好（设备目录下）。
+	 */
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x0>;
+		};
+
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x1>;
+			enable-method = "spin-table";
+			cpu-release-addr = <0x0 0x7f204000>;
+		};
+	};
+
 #include "zx279133-f7615mv3-memory.dtsi"
 
 	soc {
@@ -35,7 +57,8 @@
 
 		gic: interrupt-controller@8000000 {
 			compatible = "arm,gic-v3";
-			reg = <0x0 0x08000000 0x0 0x10000>, <0x0 0x080a0000 0x0 0x20000>;
+			/* 两个重分发器（-smp 2，各 128 KiB） */
+			reg = <0x0 0x08000000 0x0 0x10000>, <0x0 0x080a0000 0x0 0x40000>;
 		};
 
 		uart0: serial@9000000 {
