@@ -241,8 +241,9 @@ static void zx279131_ddr_reset(void)
 {
 	zx279131_ddr_rmw(ZX279131_DDR_RESET, 0, BIT(6));
 	zx279131_ddr_delay(500);
-	zx279131_ddr_rmw(ZX279131_DDR_RESET, BIT(6), GENMASK(5, 0));
-	zx279131_ddr_rmw(ZX279131_DDR_RESET, BIT(6), GENMASK(5, 0));
+	/* 照原厂 TPL 分两次读改写（反汇编 build/ddr-init/iram.asm）：先置 bit6（0x20a070–0x20a078），再清 bit[5:0]（0x20a07c–0x20a084），两次写之间 bit6 与 bit[5:0] 同时为 1；各位分别复位哪一块未核对，次序与中间态照原厂 */
+	zx279131_ddr_rmw(ZX279131_DDR_RESET, BIT(6), 0);
+	zx279131_ddr_rmw(ZX279131_DDR_RESET, 0, GENMASK(5, 0));
 	zx279131_ddr_delay(500);
 	zx279131_ddr_rmw(ZX279131_DDR_RESET, GENMASK(1, 0), 0);
 }
