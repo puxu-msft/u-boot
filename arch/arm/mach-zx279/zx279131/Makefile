@@ -13,3 +13,6 @@ obj-$(CONFIG_$(PHASE_)ZX279131_DDR_INIT) += spl.o
 obj-$(CONFIG_$(PHASE_)ZX279131_SFC_READ) += spl_sfc.o
 obj-$(CONFIG_$(PHASE_)ZX279131_BOOT_YMODEM) += spl_ymodem.o
 obj-$(CONFIG_$(PHASE_)ZX279131_BOOT_YMODEM) += spl_ymodem_hw.o
+obj-$(CONFIG_$(PHASE_)ZX279131_DDR_IRAM_TEST) += spl_ddr_iram_test.o
+obj-$(CONFIG_$(PHASE_)ZX279131_DDR_IRAM_TEST) += spl_ddr_iram_test_entry.o
+obj-$(CONFIG_$(PHASE_)ZX279131_DDR_IRAM_TEST) += spl_ddr_iram_test_variant.o

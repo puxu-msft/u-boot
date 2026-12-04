@@ -50,6 +50,28 @@ config SPL_ZX279131_BOOT_YMODEM
 	help
 	  Receive a legacy U-Boot image over UART with the small CRC16 YMODEM receiver and jump to its entry point.
 
+config SPL_ZX279131_DDR_IRAM_TEST
+	bool "ZX279131 SPL hot-state DDR re-initialisation test harness"
+	depends on SPL_ZX279131_DDR_INIT && !SPL_ZX279131_BOOT_NAND && !SPL_ZX279131_BOOT_YMODEM
+	help
+	  Test-only SPL for re-running a DDR initialisation routine on a board whose DRAM is already initialised (hot state). The image is loaded into iRAM [0x200000,0x208000) below the vendor TPL, entered at EL3 with the MMU and caches off, and never returns: board_init_f() skips the production DDR call, spl_board_init() checks the entry state, installs an iRAM trap vector table, cleans and invalidates the caches, switches SP to 0x20f800, feeds both LSP1 watchdogs (0x14f09000 and 0x14f0a000, both left running at 16 s by the U-Boot that loaded it), reads CNTPCT around the call to the routine under test, then prints markers through the in-iRAM UART0 output, runs a DRAM self-test (address-line walk, data patterns on four 64 KiB blocks, re-read after a 500 ms wait) while feeding both watchdogs, and resets the SoC through TOPCRM. Not for production configurations.
+
+choice
+	prompt "DDR routine under test"
+	depends on SPL_ZX279131_DDR_IRAM_TEST
+
+config SPL_ZX279131_DDR_IRAM_TEST_VENDOR
+	bool "Vendor TPL DDR wrapper at 0x20b228 (positive control)"
+	help
+	  Call the vendor DDR wrapper that is still resident in iRAM from the vendor TPL; it takes no arguments and returns no status.
+
+config SPL_ZX279131_DDR_IRAM_TEST_SELF
+	bool "zx279131_ddr_init()"
+	help
+	  Call the SPL DDR initialisation shared with the production SPL builds; the returned status is printed.
+
+endchoice
+
 config SPL_ZX279131_STACK_SIZE
 	hex "ZX279131 SPL stack bytes below global data"
 	depends on SPL_ZX279131_DDR_INIT

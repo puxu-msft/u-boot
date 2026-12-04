@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* ZX279131 SPL 板级入口：DDR 初始化后，生产尾段走原厂 U-Boot proper 的只读 NAND 机制代理，入口 C 走 legacy YMODEM 主路径。 */
+/* ZX279131 SPL 板级入口：DDR 初始化后，生产尾段走原厂 U-Boot proper 的只读 NAND 机制代理，入口 C 走 legacy YMODEM 主路径；热态 DDR 测试件不在这里做 DDR 初始化，由 spl_ddr_iram_test.c 的 harness 调被测例程。 */
 
 #include <config.h>
 #include <hang.h>
@@ -11,6 +11,8 @@
 
 #include "ddr.h"
 #include "spl_console.h"
+#include "spl_ddr_iram_test.h"
+#include "spl_jump.h"
 #include "spl_sfc.h"
 #include "spl_watchdog.h"
 #include "spl_ymodem.h"
@@ -23,8 +25,6 @@
 #define SPL_VENDOR_PREFIX_SIZE	0x2000U
 #define SPL_VENDOR_ENTRY		0x88003bd0U
 #define SPL_YMODEM_CAPACITY	(SZ_4M - SZ_512K)
-
-extern void spl_jump_to(u32 entry);
 
 #if IS_ENABLED(CONFIG_SPL_ZX279131_BOOT_NAND)
 static void spl_boot_vendor_nand(void)
@@ -82,6 +82,11 @@ void board_init_f(ulong dummy)
 
 	(void)dummy;
 	spl_watchdog_feed();
+	/* 热态 DDR 测试件：DRAM 已由上一级初始化并在用，这里只确认 EL3、装 iRAM 陷阱，被测例程由 spl_board_init() 里的 harness 调用 */
+	if (IS_ENABLED(CONFIG_SPL_ZX279131_DDR_IRAM_TEST)) {
+		ddr_iram_test_prepare();
+		return;
+	}
 	/* 生产尾段沿用前缀的 0x209000 向量；入口 C 沿用 ROM 的 0x20d000 安全陷阱。 */
 #if IS_ENABLED(CONFIG_SPL_ZX279131_BOOT_YMODEM)
 	asm volatile("ldr x0, =0x20d000" ::: "x0");
@@ -101,8 +106,10 @@ void spl_board_init(void)
 	spl_boot_vendor_nand();
 #elif IS_ENABLED(CONFIG_SPL_ZX279131_BOOT_YMODEM)
 	spl_boot_ymodem();
+#elif IS_ENABLED(CONFIG_SPL_ZX279131_DDR_IRAM_TEST)
+	ddr_iram_test_run();
 #else
-#error "SPL 变体必须选择 NAND 机制代理或 YMODEM 主路径"
+#error "SPL 变体必须选择 NAND 机制代理、YMODEM 主路径或热态 DDR 测试 harness"
 #endif
 	hang();
 }
