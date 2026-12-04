@@ -2,7 +2,7 @@
 /*
  * 中兴微 ZX279133：CPU 信息、内存报告、复位与内存映射。
  *
- * 当前只支持“U-Boot 作为 payload”：入口在映像头（MMU 关，DDR 已由原厂启动链初始化好，不训练 DDR、不做整机复位）。内存容量只从 DT 的 memory 节点取，不读任何控制器寄存器；首版只暴露到 0x9d000000，避开本机已知的高地址 reserved 与原厂 U-Boot 常驻区。
+ * 当前只支持“U-Boot 作为 payload”：入口在映像头（MMU 关，DDR 已由原厂启动链初始化好，不训练 DDR）；整机复位由 reset_cpu/PSCI 的 TOPCRM+0x208/+0x204 序列负责。内存容量只从 DT 的 memory 节点取，不读任何控制器寄存器；首版只暴露到 0x9d000000，避开本机已知的高地址 reserved 与原厂 U-Boot 常驻区。
  */
 
 #include <cpu_func.h>
@@ -186,7 +186,7 @@ void reset_cpu(void)
 {
 	uintptr_t topcrm = zx279133_topcrm_base();
 
-	/* 写本机 DT 与同 SoC U-Boot 共同指向的 +0x208/+0x204 序列；失败时保持看门狗运行，wfi 停调度后由硬件到期兜底。 */
+	/* 写本机 DT 与同 SoC U-Boot 共同指向的 +0x208/+0x204 序列；失败时保持看门狗运行，wfi 停调度后由已使能 rst-mask 的硬件到期兜底。 */
 	zx279133_mark_handoff_record();
 	if (topcrm)
 		zx279133_topcrm_reset(topcrm);

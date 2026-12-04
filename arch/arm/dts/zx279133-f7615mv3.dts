@@ -73,11 +73,13 @@
 			};
 		};
 
+		/* 原厂运行期 DT 的两颗狗分别经 TOPCRM+0x208 的 bit4/bit5 路由到期复位；同 SoC 的 ZX279133 Linux 驱动读改写置位。未与 F7615MV3 原厂 5.4.196 内核逐指令核对。 */
 		wdt0: watchdog@14f09000 {
 			compatible = "zte,zx279133-watchdog";
 			reg = <0x0 0x14f09000 0x0 0x1000>;
 			clock-frequency = <1024>;
 			timeout-sec = <16>;
+			rst-mask = <&topcrm 0x208 0x10 1>;
 		};
 
 		wdt1: watchdog@14f0a000 {
@@ -85,6 +87,7 @@
 			reg = <0x0 0x14f0a000 0x0 0x1000>;
 			clock-frequency = <1024>;
 			timeout-sec = <16>;
+			rst-mask = <&topcrm 0x208 0x20 1>;
 		};
 	};
 };
