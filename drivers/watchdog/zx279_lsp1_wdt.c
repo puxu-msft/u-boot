@@ -10,7 +10,7 @@
  *
  * 计数速率（1024 Hz）：原厂内核 dmesg 打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”，取自 ZX279133 的 32768 Hz 输入除 32；这里写成 DT 的 clock-frequency，不去取时钟（U-Boot 没有这颗 SoC 的 clk 驱动）。
  *
- * 到期复位路由：F7615MV3 原厂运行期 DT 给两颗狗分别声明 rst-mask = <&topcrm 0x208 0x10 1> 与 <&topcrm 0x208 0x20 1>，同 SoC 的 ZX279133 Linux 驱动在 probe 里对同一寄存器读改写置位；本驱动在 start 里照做，保留 bit0 的整机复位路由与其它位。未与 F7615MV3 原厂 5.4.196 内核逐指令核对，真机到期复位效果未验。
+ * 到期复位路由：F7615MV3 原厂运行期 DT 给两颗狗分别声明 rst-mask = <&topcrm 0x208 0x10 1> 与 <&topcrm 0x208 0x20 1>，同 SoC 的 ZX279133 Linux 驱动在 probe 里对同一寄存器读改写置位；本驱动在 start 里照做，保留 bit0 的整机复位路由与其它位。未与 F7615MV3 原厂 5.4.196 内核逐指令核对。F7615MV3 真机上两颗狗按此使能路由后各 wdt expire 一次，都在 1.04 s 后复位整机、回到原厂冷启动（设备 docs/08-EL3-CHAINLOAD-ANALYSIS.md §9 末）；没有清掉路由位后到期不复位的阴性对照，路由位是否必需未证。
  *
  * 超时：DT 的 timeout-sec，板级取原厂的 16 秒。喂狗由 wdt 类的周期任务经 schedule() 完成，spi-nand 的每次轮询与 zx279_sfc 的每个操作都会调 schedule()，命令行空等输入时也会调，所以 16 秒够用，不会被长操作饿死；死机或卡死时最迟 16 秒经已使能的复位路由回原厂系统。
  *

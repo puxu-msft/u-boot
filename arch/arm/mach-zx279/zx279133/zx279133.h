@@ -29,6 +29,45 @@ static __always_inline void zx279133_topcrm_reset(uintptr_t topcrm)
 uintptr_t zx279133_topcrm_base(void);
 extern uintptr_t zx279133_psci_topcrm;
 
+#ifdef CONFIG_ARMV8_PSCI
+/* MPIDR_EL1 的亲和域：Aff3（bit32–39）与 Aff2..Aff0（bit0–23）；每核表里的 mpidr 只存这几位 */
+#define ZX279133_MPIDR_AFF_MASK		0xff00ffffffULL
+
+/*
+ * PSCI 服务端的每核表（psci.c，在安全段里）。引导 OS 前由 psci_update_dt()（init.c 的 zx279133_psci_fill_cpus）按控制 DT 的 /cpus 填好：每核一项，reg 是 MPIDR 的亲和域（只支持一个簇、Aff0 小于 CONFIG_ARMV8_PSCI_NR_CPUS，与 psci.S 按 Aff0 分安全栈一致）；次级核的放行地址取自它的 cpu-release-addr（enable-method = "spin-table"）。
+ * state 取 PSCI AFFINITY_INFO 的值（PSCI_AFFINITY_LEVEL_ON/OFF/ON_PENDING），启动核填 ON、其余填 OFF。parked 为 1 表示这颗核已经在本服务端的 EL3 等待循环里（psci_entry.S 的次级核入口 → psci.c 的 zx279133_psci_secondary_main），CPU_ON 只改 state 再 sev；启动核本来就由我们管，也填 1。次级核由 psci_arch_init() 在交给 OS 之前经放行地址一次性接进来（init.c 的 zx279133_psci_park_secondaries）；没接进来的核 parked 留 0，CPU_ON 回 INTERNAL_FAILURE。
+ * 这些字段在 Linux 运行期间由两颗核在 EL3、MMU 关着时读写（数据访问按 Device-nGnRnE），不经缓存；先后由 dsb/dmb 保证（psci.c）。
+ */
+struct zx279133_psci_cpu {
+	u64 mpidr;
+	u64 release;
+	u64 entry;
+	u64 context;
+	u32 state;
+	u32 parked;
+};
+
+/*
+ * 启动核交给 OS 前在 EL3 上的逐核控制寄存器（psci.c，在安全段里），由 psci_arch_init() 读启动核的现值存进来，次级核进非安全世界之前照写（zx279133_psci_percpu_restore），两颗核交给 Linux 时一致。启动核的这几项是原厂启动链留下的（本机未读过现值）；次级核停在原厂 U-Boot 等待环里时，这几项里原厂只写过 CNTFRQ_EL0（25 MHz，与启动核相同），掩膜 ROM 置过 CPUECTLR 的 SMPEN，其余是复位值；照抄启动核，不另定值。
+ * CPUACTLR_EL1、CPUECTLR_EL1 是 Cortex-A53 的实现定义寄存器，只在启动核是 A53 时读写（a53 非 0）。
+ */
+struct zx279133_psci_percpu {
+	u64 cntfrq;
+	u64 mdcr_el3;
+	u64 actlr_el3;
+	u64 cpuactlr;
+	u64 cpuectlr;
+	u64 a53;
+};
+
+extern struct zx279133_psci_cpu zx279133_psci_cpus[CONFIG_ARMV8_PSCI_NR_CPUS];
+extern u32 zx279133_psci_ncpus;
+extern struct zx279133_psci_percpu zx279133_psci_percpu_boot;
+
+/* psci_entry.S：次级核的 EL3 入口，放行地址里写的就是它 */
+void __noreturn zx279133_psci_secondary_entry(void);
+#endif
+
 #define ZX279133_GICD_CTLR_ENABLES	0x7
 #define ZX279133_GICD_CTLR_ARE_S	BIT(4)
 #define ZX279133_GICD_CTLR_ARE	(BIT(4) | BIT(5))
@@ -101,5 +140,42 @@ static __always_inline void zx279133_gic_secure_percpu(void)
 	asm volatile("msr " __stringify(ICC_CTLR_EL3) ", xzr");
 	isb();
 }
+
+#define ZX279133_MIDR_PART_MASK		0xff0ffff0UL
+#define ZX279133_MIDR_CORTEX_A53	0x410fd030UL
+#define ZX279133_A53_CPUECTLR_SMPEN	BIT(6)
+
+#ifdef CONFIG_ARMV8_PSCI
+/* 启动核在 EL3 上读出 struct zx279133_psci_percpu 的各项（psci_arch_init 调） */
+static __always_inline void zx279133_psci_percpu_save(struct zx279133_psci_percpu *p)
+{
+	u64 midr;
+
+	asm volatile("mrs %0, cntfrq_el0" : "=r" (p->cntfrq));
+	asm volatile("mrs %0, mdcr_el3" : "=r" (p->mdcr_el3));
+	asm volatile("mrs %0, actlr_el3" : "=r" (p->actlr_el3));
+	asm volatile("mrs %0, midr_el1" : "=r" (midr));
+	p->a53 = (midr & ZX279133_MIDR_PART_MASK) == ZX279133_MIDR_CORTEX_A53;
+	if (p->a53) {
+		asm volatile("mrs %0, s3_1_c15_c2_0" : "=r" (p->cpuactlr));	/* CPUACTLR_EL1 */
+		asm volatile("mrs %0, s3_1_c15_c2_1" : "=r" (p->cpuectlr));	/* CPUECTLR_EL1 */
+	}
+}
+
+/*
+ * 次级核在 EL3 上照写启动核的那几项（必须内联：次级核在 Linux 运行期间也走这里，那时只有安全段可用）。SMPEN 不论启动核读到什么都置上：掩膜 ROM 每次复位都给每颗核置它（ROM 偏移 0x14–0x1c），A53 在开缓存之前必须置位才参与一致性。
+ */
+static __always_inline void zx279133_psci_percpu_restore(const struct zx279133_psci_percpu *p)
+{
+	asm volatile("msr cntfrq_el0, %0" : : "r" (p->cntfrq));
+	asm volatile("msr mdcr_el3, %0" : : "r" (p->mdcr_el3));
+	asm volatile("msr actlr_el3, %0" : : "r" (p->actlr_el3));
+	if (p->a53) {
+		asm volatile("msr s3_1_c15_c2_0, %0" : : "r" (p->cpuactlr));
+		asm volatile("msr s3_1_c15_c2_1, %0" : : "r" (p->cpuectlr | ZX279133_A53_CPUECTLR_SMPEN));
+	}
+	isb();
+}
+#endif
 
 #endif
