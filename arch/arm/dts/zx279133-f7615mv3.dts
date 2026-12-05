@@ -47,6 +47,21 @@
 
 #include "zx279133-f7615mv3-memory.dtsi"
 
+	/*
+	 * 网口的 IDM 区（描述符环、空闲环与收发缓冲，布局照原厂 U-Boot，devices/openwrt/zte-f7615mv3 的 docs/11-UBOOT-NET.md §2.3、§4.3）：放在本仓 OpenWrt 设备树已 no-map 保留给 NP 的 idm 区 0x98800000 起（那一段长 0x1800000）的开头，交接后即使 IDM 还有 DMA 在飞，落点也只在 Linux 自己会重新初始化的保留区里。
+	 * 原厂 U-Boot 把同一套布局放在它自己留出的 0x9f770000 起 8 MiB（jumbo 缓冲越过上沿 0x38000），那里在本 U-Boot 的映射之外。以太网驱动 drivers/net/zx279133_eth.c 经 memory-region 取它；no-map 让 LMB 不把它交给 tftp 等载入命令。只放真机 DTS（QEMU 变体不起网口）。
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		nppt_dma: buffer@98800000 {
+			reg = <0x0 0x98800000 0x0 0x900000>;
+			no-map;
+		};
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <2>;
@@ -127,6 +142,71 @@
 			compatible = "zte,zx279133-xhci", "generic-xhci";
 			reg = <0x0 0x15010000 0x0 0x4000>;
 			dma-coherent;
+		};
+
+		/*
+		 * MDIO0，接四个内部 GE PHY（0x0a–0x0d，原厂 U-Boot 的 PHY 表 U+0xa3d60；原厂运行期 DT 两个 MDIO 的 uni-phy，runtime-dts 第 1291、1302 行）。外置 2.5G PHY 也在这条总线的地址 1（docs/07 ⑤），U-Boot 不用它。
+		 * PHY 节点不写 compatible，不让通用 PHY 驱动绑上去（genphy 的 config 会软复位 BMCR）。控制器与 GE PHY 的开机初始化由原厂 U-Boot 做（它总是第一级，docs/11 §2.6），驱动 drivers/net/mdio-zx279.c 只按原厂序列重做一遍控制器的几笔初始化。
+		 */
+		mdio0: mdio@14f01000 {
+			compatible = "zte,zx279133-mdio";
+			reg = <0x0 0x14f01000 0x0 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gephy0: ethernet-phy@a {
+				reg = <0xa>;
+			};
+
+			gephy1: ethernet-phy@b {
+				reg = <0xb>;
+			};
+
+			gephy2: ethernet-phy@c {
+				reg = <0xc>;
+			};
+
+			gephy3: ethernet-phy@d {
+				reg = <0xd>;
+			};
+		};
+
+		/*
+		 * 网络处理器：NPPT（0x19000000，含 IDM、TM、SPA、SMAC0–3）与 PPS（0x18000000，PPU 的指令下载），reg 与名字同本仓 OpenWrt 的 zx279133.dtsi。四个 LAN 口是 SMAC0–3，port@n 经 phy-handle 依次接 PHY 0x0a–0x0d（原厂 U-Boot 的逐口处理按 mac n 取 PHY 表第 n 项）。
+		 * 不写 dma-coherent：描述符环映射成不可缓存、缓冲做写回与失效（任何一致性下都对）；写上它则照原厂 U-Boot 整块可缓存、不做维护，用来判 IDM 在本 U-Boot 里是否一致（docs/11 §2.7、§5 第 4 步）。驱动 drivers/net/zx279133_eth.c。
+		 */
+		nppt: ethernet@19000000 {
+			compatible = "zte,zx279133-nppt";
+			reg = <0x0 0x19000000 0x0 0x1000000>,
+			      <0x0 0x18000000 0x0 0x1000000>;
+			reg-names = "nppt", "pps";
+			zte,topcrm = <&topcrm>;
+			memory-region = <&nppt_dma>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					phy-handle = <&gephy0>;
+				};
+
+				port@1 {
+					reg = <1>;
+					phy-handle = <&gephy1>;
+				};
+
+				port@2 {
+					reg = <2>;
+					phy-handle = <&gephy2>;
+				};
+
+				port@3 {
+					reg = <3>;
+					phy-handle = <&gephy3>;
+				};
+			};
 		};
 	};
 };
