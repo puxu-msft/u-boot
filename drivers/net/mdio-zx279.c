@@ -8,6 +8,11 @@
  *   写 0x88026798（0x26f98）：前三步同读，操作码置 0x400（写），随即把数据写进 +0x04，然后先 PHY 地址、后寄存器号（与读相反），置 bit14、轮询、读后清 STATUS、清 bit14。
  * 每次改 CTRL 都是一次独立的读改写，与原厂相同（每步之间不合并）。原厂轮询 STATUS bit0 没有上限（0x88026750、0x8802683c），这里最多等 ZX279_MDIO_POLL_US 微秒，超时清掉 START 并返回 -ETIMEDOUT；第一次读就完成时不插延时，与原厂的读写序列逐笔相同。
  * 与原厂 Linux 的 zx_mdio 布局相同；原厂 U-Boot 只看 STATUS bit0，这里同样只看它（devices/openwrt/zte-f7610m 的 docs/01-OPENWRT-PORT-ANALYSIS.md §1.6）。
+ *
+ * 中兴微 ZX279133（compatible "zte,zx279133-mdio"，同在 0x14f01000）是同一个控制器，原厂 U-Boot 的序列有两处不同（F7615MV3 原厂 U-Boot 明文 = 原厂归档节点 ddr-u-boot，运行地址 = 0x9f6a6000 + 文件偏移，devices/openwrt/zte-f7615mv3 的 docs/11-UBOOT-NET.md §2.4）：
+ *   - 清 STATUS 不先读，直接写 0（初始化 0x9f6dca04、读 0x9f6dc76c 与 0x9f6dc820、写 0x9f6dc894 与 0x9f6dc950）；
+ *   - 读写在清 STATUS 之后、改操作码之前，各多一次 CTRL 清 bit13（读 0x9f6dc778、写 0x9f6dc8a0）。
+ * 其余字段的先后与 ZX279131 相同；两种序列按 compatible 的 match data 选。
  */
 
 #include <dm.h>
@@ -38,8 +43,12 @@
 /* 一次读写的完成等待上限（微秒）：MDIO 2.5 MHz 下一帧 64 位约 26 µs，10 ms 是两个数量级的余量 */
 #define ZX279_MDIO_POLL_US	10000
 
+/* match data：ZX279133 的序列（见文件头） */
+#define ZX279_MDIO_SEQ_133	BIT(0)
+
 struct zx279_mdio_priv {
 	void __iomem *base;
+	ulong seq;
 };
 
 static void zx279_mdio_clrsetbits(void __iomem *base, u32 clr, u32 set)
@@ -47,14 +56,24 @@ static void zx279_mdio_clrsetbits(void __iomem *base, u32 clr, u32 set)
 	writel((readl(base + ZX279_MDIO_CTRL) & ~clr) | set, base + ZX279_MDIO_CTRL);
 }
 
-/* 读后清 STATUS：原厂每次都先读一遍再写 0（0x880266dc/0x880266e0），读值不用 */
-static void zx279_mdio_ack(void __iomem *base)
+/* 清 STATUS：ZX279131 原厂每次都先读一遍再写 0（0x880266dc/0x880266e0），读值不用；ZX279133 原厂直接写 0 */
+static void zx279_mdio_ack(void __iomem *base, ulong seq)
 {
-	readl(base + ZX279_MDIO_STATUS);
+	if (!(seq & ZX279_MDIO_SEQ_133))
+		readl(base + ZX279_MDIO_STATUS);
 	writel(0, base + ZX279_MDIO_STATUS);
 }
 
-static int zx279_mdio_wait(void __iomem *base)
+/* 清 STATUS 之后开始一次读写：ZX279133 原厂先清 CTRL bit13，再改操作码 */
+static void zx279_mdio_begin(void __iomem *base, ulong seq)
+{
+	zx279_mdio_clrsetbits(base, ZX279_MDIO_START, 0);
+	zx279_mdio_ack(base, seq);
+	if (seq & ZX279_MDIO_SEQ_133)
+		zx279_mdio_clrsetbits(base, ZX279_MDIO_CTRL_BIT13, 0);
+}
+
+static int zx279_mdio_wait(void __iomem *base, ulong seq)
 {
 	int n;
 
@@ -65,7 +84,7 @@ static int zx279_mdio_wait(void __iomem *base)
 		}
 		udelay(1);
 	}
-	zx279_mdio_ack(base);
+	zx279_mdio_ack(base, seq);
 	zx279_mdio_clrsetbits(base, ZX279_MDIO_START, 0);
 	return 0;
 }
@@ -78,8 +97,7 @@ static int zx279_mdio_read(struct udevice *dev, int addr, int devad, int reg)
 
 	if (devad != MDIO_DEVAD_NONE || addr & ~0x1f || reg & ~0x1f)
 		return -EINVAL;
-	zx279_mdio_clrsetbits(base, ZX279_MDIO_START, 0);
-	zx279_mdio_ack(base);
+	zx279_mdio_begin(base, priv->seq);
 	zx279_mdio_clrsetbits(base, ZX279_MDIO_OP, 0);
 	zx279_mdio_clrsetbits(base, 0, ZX279_MDIO_OP_READ);
 	zx279_mdio_clrsetbits(base, ZX279_MDIO_REG, 0);
@@ -87,7 +105,7 @@ static int zx279_mdio_read(struct udevice *dev, int addr, int devad, int reg)
 	zx279_mdio_clrsetbits(base, ZX279_MDIO_PHY, 0);
 	zx279_mdio_clrsetbits(base, 0, addr << 5);
 	zx279_mdio_clrsetbits(base, 0, ZX279_MDIO_START);
-	ret = zx279_mdio_wait(base);
+	ret = zx279_mdio_wait(base, priv->seq);
 	if (ret) {
 		dev_err(dev, "read phy 0x%x reg 0x%x: no completion in %d us\n", addr, reg, ZX279_MDIO_POLL_US);
 		return ret;
@@ -103,8 +121,7 @@ static int zx279_mdio_write(struct udevice *dev, int addr, int devad, int reg, u
 
 	if (devad != MDIO_DEVAD_NONE || addr & ~0x1f || reg & ~0x1f)
 		return -EINVAL;
-	zx279_mdio_clrsetbits(base, ZX279_MDIO_START, 0);
-	zx279_mdio_ack(base);
+	zx279_mdio_begin(base, priv->seq);
 	zx279_mdio_clrsetbits(base, ZX279_MDIO_OP, 0);
 	zx279_mdio_clrsetbits(base, 0, ZX279_MDIO_OP_WRITE);
 	writel(val, base + ZX279_MDIO_WDATA);
@@ -113,7 +130,7 @@ static int zx279_mdio_write(struct udevice *dev, int addr, int devad, int reg, u
 	zx279_mdio_clrsetbits(base, ZX279_MDIO_REG, 0);
 	zx279_mdio_clrsetbits(base, 0, reg);
 	zx279_mdio_clrsetbits(base, 0, ZX279_MDIO_START);
-	ret = zx279_mdio_wait(base);
+	ret = zx279_mdio_wait(base, priv->seq);
 	if (ret)
 		dev_err(dev, "write phy 0x%x reg 0x%x: no completion in %d us\n", addr, reg, ZX279_MDIO_POLL_US);
 	return ret;
@@ -124,7 +141,7 @@ static const struct mdio_ops zx279_mdio_ops = {
 	.write = zx279_mdio_write,
 };
 
-/* 控制器初始化照原厂 0x88026628；原厂 U-Boot 每次开机都做（经它进来时已做过），重做一遍是同一组写入 */
+/* 控制器初始化照原厂 0x88026628（ZX279133：0x9f6dc9cc）；原厂 U-Boot 每次开机都做（经它进来时已做过），重做一遍是同一组写入 */
 static int zx279_mdio_probe(struct udevice *dev)
 {
 	struct zx279_mdio_priv *priv = dev_get_priv(dev);
@@ -132,9 +149,10 @@ static int zx279_mdio_probe(struct udevice *dev)
 	priv->base = dev_read_addr_ptr(dev);
 	if (!priv->base)
 		return -EINVAL;
+	priv->seq = dev_get_driver_data(dev);
 	zx279_mdio_clrsetbits(priv->base, ZX279_MDIO_START, 0);
 	zx279_mdio_clrsetbits(priv->base, ZX279_MDIO_CTRL_BIT15, 0);
-	zx279_mdio_ack(priv->base);
+	zx279_mdio_ack(priv->base, priv->seq);
 	zx279_mdio_clrsetbits(priv->base, 0, ZX279_MDIO_CTRL_BIT12);
 	zx279_mdio_clrsetbits(priv->base, ZX279_MDIO_CTRL_BIT13, 0);
 	writel(0, priv->base + ZX279_MDIO_0C);
@@ -143,6 +161,7 @@ static int zx279_mdio_probe(struct udevice *dev)
 
 static const struct udevice_id zx279_mdio_ids[] = {
 	{ .compatible = "zte,zx279131-mdio" },
+	{ .compatible = "zte,zx279133-mdio", .data = ZX279_MDIO_SEQ_133 },
 	{ }
 };
 
