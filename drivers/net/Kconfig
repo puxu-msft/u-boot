@@ -1100,10 +1100,10 @@ config MDIO_MSCC_MIIM
 	  network switches.
 
 config MDIO_ZX279
-	bool "Sanechips/ZTE ZX279131 MDIO controller"
+	bool "Sanechips/ZTE ZX279131 and ZX279133 MDIO controller"
 	depends on DM_MDIO
 	help
-	  Enable the MDIO bus driver for the controller at 0x14f01000 in the Sanechips ZX279131 SoC (compatible "zte,zx279131-mdio"), which reaches the GEPHYs of the four LAN ports. The register sequences follow the vendor U-Boot step by step; unlike the vendor code, waiting for completion is bounded and a timeout is reported.
+	  Enable the MDIO bus driver for the controller at 0x14f01000 in the Sanechips ZX279131 and ZX279133 SoCs (compatible "zte,zx279131-mdio" and "zte,zx279133-mdio"), which reaches the GEPHYs of the four LAN ports. The two SoCs share the register layout; the vendor sequences differ in two steps, selected by the compatible. The register sequences follow the vendor U-Boot step by step; unlike the vendor code, waiting for completion is bounded and a timeout is reported.
 
 config MDIO_MUX_MMIOREG
 	bool "MDIO MUX accessed as a MMIO register access"
