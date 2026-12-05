@@ -314,8 +314,28 @@ static int nc_stdio_tstc(struct stdio_dev *dev)
 
 	input_recursion = 1;
 
-	net_timeout = 1;
-	net_loop(NETCONS);	/* kind of poll */
+	if (!eth_is_on_demand_init() && eth_is_started(eth)) {
+		/*
+		 * 网卡已由上一次 net_loop(NETCONS) 留在运行态：把收包环里现有的帧处理一遍就返回，不跑带计时的 net_loop。
+		 * tstc 要立即返回：CONSOLE_MUX 在同一个轮询循环里轮流问各输入设备，stdin 同时含串口时，一次至少 1 ms 的 net_loop 期间 CPU 不碰 UART，16 字节接收 FIFO 在 115200 下 1.39 ms 就满，整行粘贴丢在硬件里（doc/README.iomux 的 CAVEATS）。
+		 * nc 输入仍由 net_process_received_packet() 对每个 UDP 包调 nc_input_packet() 收进缓冲，ARP 请求与 ping 照常应答；net_loop 收尾时已把 UDP、ARP 与超时的处理函数清成空，循环外处理帧不会触发别的协议。
+		 * 设置的重读（ncip 等）与本机 MAC 的刷新照 net_loop 里 nc_start()、net_init() 的做法；少掉的只有 net_loop 的超时与 ARP 重发检查，nc 的输入轮询本来不发 ARP。
+		 */
+		refresh_settings_from_env();
+		net_init();
+		eth_init_state_only();
+		eth_rx();
+		eth_halt_state_only();
+	} else {
+		/*
+		 * 网卡还没起（第一次轮询、别的网络命令之后）：这一次由 net_loop 按需初始化。
+		 * 驱动被 net_loop 之外的 eth_halt() 停过（如 bootm 失败返回）而上次协议仍是 NETCONS 时，net_loop 只会置状态、在停着的驱动上收包，这里改记成别的协议，让它重新 start。
+		 */
+		if (!eth_is_started(eth))
+			eth_set_last_protocol(BOOTP);
+		net_timeout = 1;
+		net_loop(NETCONS);	/* kind of poll */
+	}
 
 	input_recursion = 0;
 

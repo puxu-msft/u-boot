@@ -187,6 +187,10 @@ unsigned add_ip_checksums(unsigned offset, unsigned sum, unsigned int new_sum);
  */
 struct udevice *eth_get_dev_by_name(const char *devname);
 int eth_is_active(struct udevice *dev); /* Test device for active state */
+/*
+ * 驱动是否已 start、还没 stop。与 eth_is_active() 不同：netconsole 在两次 net_loop(NETCONS) 之间只把状态置回 PASSIVE（eth_halt_state_only），驱动照旧在跑。
+ */
+bool eth_is_started(struct udevice *dev);
 
 /*
  * Get the hardware address for an ethernet interface .
