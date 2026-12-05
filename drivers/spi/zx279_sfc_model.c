@@ -255,8 +255,11 @@ static void nand_exec(struct zx_sfc_model *m, const u8 *tx, u32 txlen)
 	case 0x1f:
 		if ((addr & 0xff) == 0xa0)
 			m->feat_a0 = tx[0];
-		else if ((addr & 0xff) == 0xb0)
+		else if ((addr & 0xff) == 0xb0) {
 			m->feat_b0 = tx[0];
+			if (!(tx[0] & 0x10))
+				m->st.ecc_off_writes++;
+		}
 		break;
 	case 0x13: {
 		u8 *b;
@@ -634,4 +637,9 @@ const struct zx_sfc_model_stats *zx_sfc_model_get_stats(const struct zx_sfc_mode
 u32 zx_sfc_model_get_ctrl(const struct zx_sfc_model *m)
 {
 	return m->ctrl;
+}
+
+u8 zx_sfc_model_get_feature(const struct zx_sfc_model *m, u8 addr)
+{
+	return addr == 0xa0 ? m->feat_a0 : addr == 0xb0 ? m->feat_b0 : 0;
 }

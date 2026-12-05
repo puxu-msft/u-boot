@@ -44,6 +44,7 @@ struct zx_sfc_model_stats {
 	unsigned int erases;
 	unsigned int dropped_random_loads;	/* 非内部数据搬移场合被忽略的 84h/34h */
 	unsigned int boot_block_writes;		/* 擦除或编程触及前 8 块的次数 */
+	unsigned int ecc_off_writes;		/* 写配置寄存器（Set Feature B0h）时 ECC_EN（bit4）是 0 的次数 */
 };
 
 struct zx_sfc_model;
@@ -63,6 +64,9 @@ void zx_sfc_model_set_trigger_bit1_stuck(struct zx_sfc_model *m, bool stuck);
 
 const struct zx_sfc_model_stats *zx_sfc_model_get_stats(const struct zx_sfc_model *m);
 u32 zx_sfc_model_get_ctrl(const struct zx_sfc_model *m);
+
+/* 观测：芯片的特性寄存器现值，addr 取 0xa0（块保护）或 0xb0（配置），别的返回 0 */
+u8 zx_sfc_model_get_feature(const struct zx_sfc_model *m, u8 addr);
 
 /* 测试夹具导入：按 NAND 数据区几何整块写入（每页 2048 B，不含 OOB），备用区填 0xff；绕过控制器与红线门，只供主机桩/QEMU 变体造初始状态。 */
 int zx_sfc_model_import(struct zx_sfc_model *m, const u8 *data, u32 offset, u32 len);

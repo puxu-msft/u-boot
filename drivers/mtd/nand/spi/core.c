@@ -179,6 +179,8 @@ static int spinand_read_cfg(struct spinand_device *spinand)
 					  &spinand->cfg_cache[target]);
 		if (ret)
 			return ret;
+
+		spinand->cfg_initial[target] = spinand->cfg_cache[target];
 	}
 
 	return 0;
@@ -194,6 +196,13 @@ static int spinand_init_cfg_cache(struct spinand_device *spinand)
 					  sizeof(*spinand->cfg_cache),
 					  GFP_KERNEL);
 	if (!spinand->cfg_cache)
+		return -ENOMEM;
+
+	spinand->cfg_initial = devm_kcalloc(dev,
+					    nand->memorg.ntargets,
+					    sizeof(*spinand->cfg_initial),
+					    GFP_KERNEL);
+	if (!spinand->cfg_initial)
 		return -ENOMEM;
 
 	return 0;
@@ -1771,6 +1780,55 @@ MODULE_AUTHOR("Peter Pan<peterpandong@micron.com>");
 MODULE_LICENSE("GPL v2");
 #endif /* __UBOOT__ */
 
+/*
+ * 把各 die 的配置寄存器写回探测时第一次读到的值（spinand_read_cfg 记下的 cfg_initial），只发 Set Feature B0h，不碰阵列。
+ * 为什么要写回：spinand_init() 在 nanddev_init() 之后关掉片上 ECC，之后只在按 ECC 方式读写页时打开、按原始方式读写时关掉，探测时还清掉 OTP_EN、按读写模板设 QE；
+ * 所以 U-Boot 交出芯片时配置寄存器取决于它最后做了什么，只探测不读页（如 mtd list）时 ECC_EN 是 0。下一级不重写配置寄存器就直接用（如只读、不改芯片状态的驱动）时，拿到的是 U-Boot 改过的配置，而不是 U-Boot 之前的样子。
+ * 记下的是探测开头复位（spinand_detect 的 RESET）之后读到的值：复位前芯片的配置无从读起，复位一般不改配置寄存器（以芯片数据手册为准）。
+ * 块保护寄存器（A0h）不在此列：探测时照旧解锁（spinand_init_flash），不写回。写不成只告警：这一步在交给操作系统的路上，不该因此中断别的设备的移除。
+ */
+static void spinand_restore_cfg(struct spinand_device *spinand)
+{
+	struct nand_device *nand = spinand_to_nand(spinand);
+	unsigned int target;
+	int ret;
+
+	for (target = 0; target < nand->memorg.ntargets; target++) {
+		ret = spinand_select_target(spinand, target);
+		if (!ret)
+			ret = spinand_set_cfg(spinand, spinand->cfg_initial[target]);
+		if (ret)
+			dev_warn(spinand->slave->dev,
+				 "cannot restore the configuration register of die %u to 0x%02x (err = %d)\n",
+				 target, spinand->cfg_initial[target], ret);
+	}
+}
+
+/*
+ * 带 DM_FLAG_OS_PREPARE：bootm、booti 的 bootm_final() 与 EFI 的 ExitBootServices 经 dm_remove_devices_active() 移除这类设备，于是凡是经这两条路交给操作系统的，芯片配置都先还原（SPI NOR 的 jedec_spi_nor 同样借这条路，在交接前把八线 DTR 模式的芯片软复位回缺省模式）。
+ * go、bootelf 这类直接跳转的命令不经这条路，不还原。
+ * 之后的拆除照 Linux 的 spinand_remove 注销 MTD 设备（连同分区）再释放。注销不成（如 UBI 还挂着某个分区，经 UBI 引导的板子交接时常见）只告警、照样返回 0（同 jedec_spi_nor 的 OS 前移除不看注销结果）：
+ * 返回错误会让 dm_remove_devices_active() 这一遍停在这里、后面带 DM_FLAG_ACTIVE_DMA 或 DM_FLAG_OS_PREPARE 的设备都不再移除；代价是 MTD 表里留着指向已释放内存的项，交接之后不会再用到，交接之外经 unbind 移除一个仍被占用的 spi-nand 之后再用它是已知边界。
+ */
+static int spinand_uboot_remove(struct udevice *dev)
+{
+	struct spinand_device *spinand = dev_get_priv(dev);
+	struct mtd_info *mtd = dev_get_uclass_priv(dev);
+
+	spinand_restore_cfg(spinand);
+
+	if (del_mtd_device(mtd)) {
+		dev_warn(dev, "%s is still in use (e.g. UBI attached): it stays registered after the device is removed\n",
+			 mtd->name);
+		return 0;
+	}
+
+	spinand_cleanup(spinand);
+	free(mtd->name);
+
+	return 0;
+}
+
 static const struct udevice_id spinand_ids[] = {
 	{ .compatible = "spi-nand" },
 	{ /* sentinel */ },
@@ -1782,6 +1840,8 @@ U_BOOT_DRIVER(spinand) = {
 	.of_match = spinand_ids,
 	.priv_auto	= sizeof(struct spinand_device),
 	.probe = spinand_probe,
+	.remove = spinand_uboot_remove,
 	.bind = spinand_bind,
 	.plat_auto = sizeof(struct spinand_plat),
+	.flags = DM_FLAG_OS_PREPARE,
 };

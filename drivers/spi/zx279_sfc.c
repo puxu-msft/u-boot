@@ -205,6 +205,12 @@ static int zx279_sfc_exec_op(struct spi_slave *slave, const struct spi_mem_op *o
 			priv->model_violations_seen = st->violations;
 			printf("zx279_sfc model: CONTRACT VIOLATION: %s\n", st->last_violation);
 		}
+		/* 特性寄存器的现值镜像到 DRAM 之外（格式见 Kconfig 的 ZX279_SFC_MODEL_MIRROR），交给 OS 之后 QEMU 测试经 monitor 读它，核对芯片被留在什么状态 */
+		if (CONFIG_ZX279_SFC_MODEL_MIRROR)
+			writel(0xec000000 | min(st->ecc_off_writes, 255U) << 16 |
+			       zx_sfc_model_get_feature(priv->model, 0xa0) << 8 |
+			       zx_sfc_model_get_feature(priv->model, 0xb0),
+			       map_sysmem(CONFIG_ZX279_SFC_MODEL_MIRROR, 4));
 	}
 #endif
 	return ret;

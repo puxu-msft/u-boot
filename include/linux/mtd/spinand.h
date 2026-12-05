@@ -614,6 +614,7 @@ struct spinand_dirmap {
  * @cur_target: currently selected target/die
  * @eccinfo: on-die ECC information
  * @cfg_cache: config register cache. One entry per die
+ * @cfg_initial: 探测时第一次读到的配置寄存器值，每个 die 一项；U-Boot 交给操作系统之前由 remove 写回（见 core.c 的 spinand_restore_cfg）
  * @databuf: bounce buffer for data
  * @oobbuf: bounce buffer for OOB data
  * @scratchbuf: buffer used for everything but page accesses. This is needed
@@ -662,6 +663,7 @@ struct spinand_device {
 	struct spinand_ecc_info eccinfo;
 
 	u8 *cfg_cache;
+	u8 *cfg_initial;
 	u8 *databuf;
 	u8 *oobbuf;
 	u8 *scratchbuf;

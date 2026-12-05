@@ -739,4 +739,11 @@ config ZX279_SFC_MODEL_PRELOAD
 	help
 	  When the driver creates the model (first use of the controller), it looks at this address for a preload descriptor: the magic "ZXPL" (0x4c50585a, little endian), the NAND byte offset and the length (both multiples of the 128 KiB erase block), a reserved word, then the data itself. A matching descriptor is copied into the model NAND (data area only, spare area 0xff, bypassing the controller and the red line gate), so a QEMU test can start with content already in the flash, e.g. a FIT in osgi1 for an unattended boot. Anything else at the address (QEMU RAM starts as zeros) is ignored.
 
+config ZX279_SFC_MODEL_MIRROR
+	hex "Address where the SFC model mirrors the SPI NAND feature registers (0 to disable)"
+	depends on ZX279_SFC_MODEL
+	default 0x7ffa0000
+	help
+	  After every controller operation the driver writes one little endian word here: the model chip's configuration register (feature B0h) in bits 7:0, its block protection register (A0h) in bits 15:8, how many times the configuration register was written with ECC_EN clear (saturating at 255) in bits 23:16 and the marker 0xec in bits 31:24. The word lives outside the DRAM the control device tree reports, so it survives the hand-over to the OS and a QEMU test reads it through the monitor to check what state the flash chip was left in (the spi-nand core restores the configuration register when U-Boot removes the device before booting an OS).
+
 endif # menu "SPI Support"
