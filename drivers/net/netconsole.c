@@ -15,6 +15,8 @@
 #define CFG_NETCONSOLE_BUFFER_SIZE 512
 #endif
 
+#define NC_DEFAULT_PORT 6666
+
 static char input_buffer[CFG_NETCONSOLE_BUFFER_SIZE];
 static int input_size; /* char count in input buffer */
 static int input_offset; /* offset to valid chars in input buffer */
@@ -22,9 +24,9 @@ static int input_recursion;
 static int output_recursion;
 static int net_timeout;
 static uchar nc_ether[6]; /* server enet address */
-static struct in_addr nc_ip; /* server ip */
-static short nc_out_port; /* target output port */
-static short nc_in_port; /* source input port */
+static struct in_addr nc_ip = { .s_addr = ~0 }; /* server ip */
+static u16 nc_out_port = NC_DEFAULT_PORT; /* target output port */
+static u16 nc_in_port = NC_DEFAULT_PORT; /* source input port */
 static const char *output_packet; /* used by first send udp */
 static int output_packet_len;
 /*
@@ -75,32 +77,38 @@ static int is_broadcast(struct in_addr ip)
 
 static int refresh_settings_from_env(void)
 {
+	struct in_addr ip = { .s_addr = ~0 }; /* ncip is not set, so broadcast */
+	u16 out_port = NC_DEFAULT_PORT;
+	u16 in_port = NC_DEFAULT_PORT;
 	const char *p;
-	static int env_changed_id;
+	static int env_changed_id = -1;
 	int env_id = env_get_id();
 
 	/* update only when the environment has changed */
 	if (env_changed_id != env_id) {
 		char *tmp = env_get("ncip");
 		if (tmp) {
-			nc_ip = string_to_ip(tmp);
-			if (!nc_ip.s_addr)
+			ip = string_to_ip(tmp);
+			if (!ip.s_addr)
 				return -1;	/* ncip is 0.0.0.0 */
 			p = strchr(tmp, ':');
 			if (p != NULL) {
-				nc_out_port = dectoul(p + 1, NULL);
-				nc_in_port = nc_out_port;
+				out_port = dectoul(p + 1, NULL);
+				in_port = out_port;
 			}
-		} else {
-			nc_ip.s_addr = ~0; /* ncip is not set, so broadcast */
 		}
 
 		p = env_get("ncoutport");
 		if (p != NULL)
-			nc_out_port = dectoul(p, NULL);
+			out_port = dectoul(p, NULL);
 		p = env_get("ncinport");
 		if (p != NULL)
-			nc_in_port = dectoul(p, NULL);
+			in_port = dectoul(p, NULL);
+
+		nc_ip = ip;
+		nc_out_port = out_port;
+		nc_in_port = in_port;
+		env_changed_id = env_id;
 
 		if (is_broadcast(nc_ip))
 			/* broadcast MAC address */
@@ -225,9 +233,6 @@ static void nc_send_packet(const char *buf, int len)
 static int nc_stdio_start(struct stdio_dev *dev)
 {
 	int retval;
-
-	nc_out_port = 6666; /* default port */
-	nc_in_port = nc_out_port;
 
 	retval = refresh_settings_from_env();
 	if (retval != 0)
