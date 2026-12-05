@@ -5,7 +5,7 @@
  *   zx279133_psci_enter_ns：按 CPU_ON 给的入口与 context 进非安全 EL2，用与启动核同一个宏（asm/macro.h 的 armv8_switch_to_el2_m）。
  *   zx279133_psci_flush_l1：本核 L1 数据缓存按 set/way 写回并作废（CPU_OFF 用）。
  *
- * 入口不依赖进入时的状态。从原厂等待环过来时（设备 docs/08-EL3-CHAINLOAD-ANALYSIS.md §10 的停靠点）：EL3，SCTLR_EL3 的 M、C、I 为 0，DAIF 是复位时的全屏蔽，SP 没设过，VBAR_EL3 指着原厂 U-Boot 的向量（DDR 0x9f6a6800），SMPEN 已由掩膜 ROM 置上，x0 是入口地址本身。这里先屏蔽 DAIF；第一次用到栈之前只有 bl（只写 x30），psci_setup_vectors 只用 x0；VBAR_EL3 先换成 psci.S 的向量，再整值写 SCTLR_EL3，一个 isb 同时生效；SP 取本核的安全栈顶。SMPEN 与其余逐核寄存器在 zx279133_psci_secondary_main 里重写。
+ * 入口不依赖进入时的状态。从原厂等待环过来时（设备 docs/09-SECONDARY-CPU-PSCI.md §2.2 的停靠点）：EL3，SCTLR_EL3 的 M、C、I 为 0，DAIF 是复位时的全屏蔽，SP 没设过，VBAR_EL3 指着原厂 U-Boot 的向量（DDR 0x9f6a6800），SMPEN 已由掩膜 ROM 置上，x0 是入口地址本身。这里先屏蔽 DAIF；第一次用到栈之前只有 bl（只写 x30），psci_setup_vectors 只用 x0；VBAR_EL3 先换成 psci.S 的向量，再整值写 SCTLR_EL3，一个 isb 同时生效；SP 取本核的安全栈顶。SMPEN 与其余逐核寄存器在 zx279133_psci_secondary_main 里重写。
  */
 
 #include <config.h>

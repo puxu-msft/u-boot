@@ -19,6 +19,7 @@
 #include <asm/io.h>
 #include <asm/psci.h>
 #include <asm/system.h>
+#include "../el3.h"
 #include "zx279133.h"
 
 DECLARE_GLOBAL_DATA_PTR;
@@ -26,14 +27,28 @@ DECLARE_GLOBAL_DATA_PTR;
 /* 外设与 PCIe 窗口都在 DRAM 起点之下（UART 0x10d0d000、SFC 0x10d0f000、PCIe 0x20000000/0x40000000、USB 0x16000000 等） */
 #define ZX279133_DRAM_BASE	0x80000000UL
 
+/*
+ * 横幅里的 CPU 行；EL3 进入时另打一行启动核的 EL3 逐核寄存器：MDCR_EL3、ACTLR_EL3、CPUACTLR_EL1 各给“上一级留下的值 -> 现值”（../el3.h 的 zx279_el3_init 在 arch_cpu_init 里写，之前的值由 zx279_el3_read 记下），CNTFRQ_EL0 是 start.S 按 CONFIG_COUNTER_FREQUENCY 写过之后的值，ICC_SRE_EL3 是上一级留下的值（psci_arch_init 交给内核前再或上 ZX279133_ICC_SRE_EL3_BITS）。次级核的这几项在 PSCI 入口里写，提示符下读不到。
+ */
 int print_cpuinfo(void)
 {
-	unsigned long midr;
+	const struct zx279_el3_regs *was = &zx279_el3_inherited.regs;
+	struct zx279_el3_regs now;
+	unsigned long midr, cntfrq, pfr0, sre = 0;
 
 	asm volatile("mrs %0, midr_el1" : "=r" (midr));
 	printf("CPU:   Sanechips ZX279133, %s (MIDR 0x%08lx)\n",
 	       (midr & ZX279133_MIDR_PART_MASK) == ZX279133_MIDR_CORTEX_A53 ? "Cortex-A53" : "unexpected core, expected Cortex-A53",
 	       midr);
+	if (current_el() != 3 || !zx279_el3_inherited.valid)
+		return 0;
+	zx279_el3_read(&now);
+	asm volatile("mrs %0, cntfrq_el0" : "=r" (cntfrq));
+	asm volatile("mrs %0, id_aa64pfr0_el1" : "=r" (pfr0));
+	if ((pfr0 >> 24) & 0xf)	/* 没有 GIC 系统寄存器接口时 ICC_SRE_EL3 不存在，记 0 */
+		asm volatile("mrs %0, " __stringify(ICC_SRE_EL3) : "=r" (sre));
+	printf("EL3:   MDCR_EL3 0x%lx -> 0x%lx, ACTLR_EL3 0x%lx -> 0x%lx, CPUACTLR_EL1 0x%lx -> 0x%lx, CNTFRQ_EL0 %lu, ICC_SRE_EL3 0x%lx\n",
+	       was->mdcr_el3, now.mdcr_el3, was->actlr_el3, now.actlr_el3, was->cpuactlr, now.cpuactlr, cntfrq, sre);
 	return 0;
 }
 
@@ -238,7 +253,7 @@ int psci_update_dt(void *fdt)
 
 /*
  * 把次级核接进 PSCI 服务端（psci_arch_init 调；EL3，MMU 与 D-cache 已关，访存按 Device-nGnRnE）。对每个还没 parked、有放行地址的核：先按 64 位读放行地址，非 0 说明在我们之前已有人放行过它（原厂 late init 在 U+0x18370 把它清零之后，只有放行方会写它），它现在在哪、在做什么都不知道，不再动它，CPU_ON 对它回 INTERNAL_FAILURE；是 0 就把共用这个放行地址的核都标成 parked（原厂等待环不认是哪颗核，它们会一起离开，在 zx279133_psci_secondary_main 里各等各的 ON_PENDING），dsb sy 让每核表与启动核寄存器的存档先落到内存，再按 64 位写入次级核入口，dsb sy 后 sev。
- * 设备 docs/08-EL3-CHAINLOAD-ANALYSIS.md §10：放行协议与时机都照原厂（原厂 PSCI 的 psci_arch_init 在 bootm 时同样往 0x204000 写入口后 dsb sy; sev），放行地址取自控制 DT。
+ * 设备 docs/09-SECONDARY-CPU-PSCI.md §2.3：放行协议与时机都照原厂（原厂 PSCI 的 psci_arch_init 在 bootm 时同样往 0x204000 写入口后 dsb sy; sev），放行地址取自控制 DT。
  */
 static void zx279133_psci_park_secondaries(void)
 {
