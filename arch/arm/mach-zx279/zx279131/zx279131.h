@@ -28,9 +28,6 @@ static __always_inline void zx279131_topcrm_reset(uintptr_t topcrm)
 /* 控制 DT 里 compatible = "zte,zx279131-topcrm" 节点的物理基址；没有这个节点时返回 0（QEMU 变体把它指到一块 RAM，供核对写入序列） */
 uintptr_t zx279131_topcrm_base(void);
 
-/* 停住包处理器（PP）的 DMA：关收包、照原厂 pon_reset 复位 PP 与交换（netfabric.c）。返回 1 停过，0 时钟位没全置上（PP 闲着、什么都没写），-ENODEV 控制 DT 缺 netfabric 或 TOPCRM 节点 */
-int zx279131_netfabric_quiesce(void);
-
 /* PSCI 服务端用的 TOPCRM 物理基址（psci.c，在安全段里）：引导 OS 前由 psci_update_dt()（init.c）从控制 DT 抄进来，随安全段一起保留；服务端以 PC 相对寻址访问它。是 0 时 SYSTEM_RESET 只停在 wfi */
 extern uintptr_t zx279131_psci_topcrm;
 

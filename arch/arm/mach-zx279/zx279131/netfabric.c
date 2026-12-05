@@ -9,7 +9,9 @@
  *   2. 关收包：4 个 SMAC 控制寄存器（SW + 0x40000·(n+1)）清 bit0，同原厂 halt（0xcd40）；BMU 控制寄存器（PP + 0x10000）写 0，地址与值同原厂 BMU 初始化的第一步（0xb8d4），但原厂只在 pon_reset 之后、BMU 闲着时写它，在运行中的 BMU 上写 0 是这里的做法（真机上没有挂住总线，结果见第 3 步）。再等 1 ms，让已在路上的帧写完（千兆口上一个 1500 字节的帧只要十几微秒）。
  *      两个复位寄存器读出来不是全 1 时跳过这一步：有子块正按住复位（产品路径上不会出现：原厂 U-Boot 第一次 pon_reset 之前读到的就是全 1，pon_reset 与逐口初始化最后都放开；只可能是 kexec 通道上原厂 Linux 留下的），对按住复位的块读写可能挂住总线，直接走第 3 步的整体复位。
  *   3. 复位：照原厂 pon_reset(-1)（0xa6d0，原厂 U-Boot 在网口初始化的第一步调它，0xa794；打印串把两处寄存器叫作 CRM_SW_CFG_RST_SW 与 CRM_SW_CFG_RST）：RST_SW（SW + 0x2c0004）写 0、等 400 µs，RST（0x17240004）写 0、等 800 µs，再把两处都写回 0xffffffff（低有效：0 是按住复位，全 1 是放开）。原厂在按住复位期间还打了三行日志（115200 波特下每行约 1–4 ms），实际脉宽比这里长；按住多久才够没有原厂文档，原厂内核（转录）也只等 400 µs。真机读回（devices/openwrt/zte-f7610m 的 captures/20261203-serial/uboot-openwrt-20261203-142826，原厂 U-Boot 经 TFTP 用过网口之后）：PP 的基址寄存器 +0xe8–0xf8 回到 0x50000000、0x50008000、0x50009000、0x52009000、0x54009000，+0xfc 回到 0x28000800，都不在 DRAM 里；BMU 控制、4 个 SMAC 控制（连原厂给在用口配的其余位一起）与各计数都读回 0，之后来帧既不计数、DMA 区也不变。相当于原厂 pon_reset 之后、时钟已开的状态（TOPCRM+0x4c 的时钟位仍置着），Linux 侧的驱动照原厂从头配置即可。
- * 已知边界：RST_SW 与 RST 各位管哪个子块没有原厂文档，只按原厂序列整体复位（原厂掩码就是全 1）；第 2 步的 1 ms 是按线速估的上限，没有按计数器判空闲（计数器的语义是转录，见 status 的说明）；只覆盖经 bootm_final 交给 OS 的路径（booti、bootm 引导 Linux），go、bootelf、bootvx 与 bootm 的 ELF/VxWorks/RTEMS/Plan9 类型不经过它，走那些路径前要先手动 netfabric quiesce。
+ * 已知边界：RST_SW 与 RST 各位管哪个子块没有原厂文档，只按原厂序列整体复位（原厂掩码就是全 1）；第 2 步的 1 ms 是按线速估的上限，没有按计数器判空闲（计数器的语义是转录，见 status 的说明）；只覆盖经 bootm_final 交给 OS 的路径（booti、bootm 引导 Linux）；其余交出方式都不经过它，本构建里有 go、bootelf、bootvx，以及 bootm 引导 Linux 之外的类型（ELF、VxWorks、RTEMS，和 autostart=yes 时直接调入口的独立程序映像），走那些路径前要先手动 netfabric quiesce。
+ *
+ * 与以太网驱动的衔接（drivers/net/zx279131_eth.c，接口在 mach/zx279131-netfabric.h）：第 3 步的复位抽成 zx279131_netfabric_reset()，驱动初始化的第一步（原厂 pon_init 里调 pon_reset）用同一个函数，每调一次复位计数加 1，驱动看到计数变了就从头配置；board_quiesce_devices() 停机之前先置“已交出”，之后驱动的 start/send/recv 不再碰硬件。停机只在这里做：驱动不设 DM_FLAG_ACTIVE_DMA 与 DM_FLAG_OS_PREPARE（bootm_final 随后的 dm_remove_devices_active() 只移除带这两个标志的设备），remove 也不碰硬件：驱动没 probe 时（原厂 U-Boot 用过网口、自研 U-Boot 没用）这里同样要停。
  *
  * 寄存器块来自控制 DT 里 compatible = "zte,zx279131-netfabric" 的节点（reg-names "pp"、"sw"、"rst"，同本仓 OpenWrt 的 netfabric 节点，那边的驱动不碰复位，只列 pp 与 sw）与 zte,zx279131-topcrm 节点；缺任何一个就不做（QEMU 变体把它们指到 DRAM 之外的 RAM，供核对写入）。
  */
@@ -25,6 +27,7 @@
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include <asm/io.h>
+#include <mach/zx279131-netfabric.h>
 #include "zx279131.h"
 
 #define NF_TOPCRM_CLK		0x4c
@@ -48,6 +51,9 @@
 struct zx279131_netfabric {
 	uintptr_t topcrm, pp, sw, rst;
 };
+
+static unsigned int nf_resets;
+static bool nf_handed_over;
 
 static int zx279131_netfabric_get(struct zx279131_netfabric *nf)
 {
@@ -75,7 +81,28 @@ static bool zx279131_netfabric_clocked(const struct zx279131_netfabric *nf)
 	return (readl((void *)(nf->topcrm + NF_TOPCRM_CLK)) & NF_TOPCRM_CLK_BITS) == NF_TOPCRM_CLK_BITS;
 }
 
-/* 返回 1：关了收包再复位；2：有子块正按住复位，只做了整体复位；0：时钟位没全置上，什么都没做；-ENODEV：控制 DT 缺节点 */
+/* 原厂 pon_reset(-1)：RST_SW = 0（0x88009f10）、udelay(400)（0x88009f30）、RST = 0（0x88009f34）、两次 udelay(400)、RST_SW = RST = 0xffffffff（0x88009f60、0x88009f64）；原厂在写之前读两处打印，这里不读 */
+void zx279131_netfabric_reset(uintptr_t sw, uintptr_t rst)
+{
+	writel(0, (void *)(sw + NF_SW_RST));
+	udelay(NF_RST_SW_US);
+	writel(0, (void *)(rst + NF_RST));
+	udelay(NF_RST_US);
+	writel(~0U, (void *)(sw + NF_SW_RST));
+	writel(~0U, (void *)(rst + NF_RST));
+	nf_resets++;
+}
+
+unsigned int zx279131_netfabric_resets(void)
+{
+	return nf_resets;
+}
+
+bool zx279131_netfabric_handed_over(void)
+{
+	return nf_handed_over;
+}
+
 int zx279131_netfabric_quiesce(void)
 {
 	struct zx279131_netfabric nf;
@@ -93,12 +120,7 @@ int zx279131_netfabric_quiesce(void)
 		writel(0, (void *)(nf.pp + NF_PP_BMU_CTRL));
 		udelay(NF_DRAIN_US);
 	}
-	writel(0, (void *)(nf.sw + NF_SW_RST));
-	udelay(NF_RST_SW_US);
-	writel(0, (void *)(nf.rst + NF_RST));
-	udelay(NF_RST_US);
-	writel(~0U, (void *)(nf.sw + NF_SW_RST));
-	writel(~0U, (void *)(nf.rst + NF_RST));
+	zx279131_netfabric_reset(nf.sw, nf.rst);
 	return held ? 2 : 1;
 }
 
@@ -116,9 +138,13 @@ static const char *zx279131_netfabric_outcome(int ret)
 	}
 }
 
+/* 先置“已交出”再停机：停机结果那一行要打印，netconsole 开着时打印会经 eth_init() 调网卡驱动的 start，驱动看到这个标志就不再碰硬件 */
 void board_quiesce_devices(void)
 {
-	int ret = zx279131_netfabric_quiesce();
+	int ret;
+
+	nf_handed_over = true;
+	ret = zx279131_netfabric_quiesce();
 
 	if (ret)
 		printf("netfabric: %s\n", zx279131_netfabric_outcome(ret));
