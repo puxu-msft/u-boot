@@ -9,6 +9,7 @@
 #include <log.h>
 #include <stdio_dev.h>
 #include <net.h>
+#include <time.h>
 #include <vsprintf.h>
 
 #ifndef CFG_NETCONSOLE_BUFFER_SIZE
@@ -27,20 +28,11 @@ static uchar nc_ether[6]; /* server enet address */
 static struct in_addr nc_ip = { .s_addr = ~0 }; /* server ip */
 static u16 nc_out_port = NC_DEFAULT_PORT; /* target output port */
 static u16 nc_in_port = NC_DEFAULT_PORT; /* source input port */
-static const char *output_packet; /* used by first send udp */
-static int output_packet_len;
 /*
  * Start with a default last protocol.
  * We are only interested in NETCONS or not.
  */
 enum proto_t net_loop_last_protocol = BOOTP;
-
-static void nc_wait_arp_handler(uchar *pkt, unsigned dest,
-				 struct in_addr sip, unsigned src,
-				 unsigned len)
-{
-	net_set_state(NETLOOP_SUCCESS); /* got arp reply - quit net loop */
-}
 
 static void nc_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 		       unsigned src, unsigned len)
@@ -122,24 +114,14 @@ static int refresh_settings_from_env(void)
 
 /**
  * Called from net_loop in net/net.c before each packet
+ *
+ * net_loop(NETCONS) 只用来收输入（tstc、getc）；输出要先 ARP 时由 nc_send_packet() 自己等应答，不经 net_loop。
  */
 void nc_start(void)
 {
 	refresh_settings_from_env();
-	if (!output_packet_len || memcmp(nc_ether, net_null_ethaddr, 6)) {
-		/* going to check for input packet */
-		net_set_udp_handler(nc_handler);
-		net_set_timeout_handler(net_timeout, nc_timeout_handler);
-	} else {
-		/* send arp request */
-		uchar *pkt;
-		net_set_arp_handler(nc_wait_arp_handler);
-		pkt = (uchar *)net_tx_packet + net_eth_hdr_size() +
-			IP_UDP_HDR_SIZE;
-		memcpy(pkt, output_packet, output_packet_len);
-		net_send_udp_packet(nc_ether, nc_ip, nc_out_port, nc_in_port,
-				    output_packet_len);
-	}
+	net_set_udp_handler(nc_handler);
+	net_set_timeout_handler(net_timeout, nc_timeout_handler);
 }
 
 int nc_input_packet(uchar *pkt, struct in_addr src_ip, unsigned dest_port,
@@ -179,13 +161,41 @@ int nc_input_packet(uchar *pkt, struct in_addr src_ip, unsigned dest_port,
 	return 1;
 }
 
+/*
+ * 输出要 ARP 时最多等多久：arptimeout 与 NC_ARP_WAIT_MAX_MS 取小。等待期间不读控制台（arp_wait_reply() 不调 ctrlc()），Ctrl-C 打断不了，而 arptimeout 可以设到 60 s、上游缺省 CONFIG_ARP_TIMEOUT 是 5 s。
+ * 500 ms 盖得住局域网里的 ARP 应答：主机内核直接应答，通常在毫秒级；节能模式下的无线主机要等 DTIM 信标，几百毫秒。
+ */
+#define NC_ARP_WAIT_MAX_MS	500
+/*
+ * 没等到应答之后，在这一次等待用时的 NC_ARP_HOLDOFF_FACTOR 倍之内、环境也没变时，要 ARP 的输出直接丢掉、不再等：对端不在而输出不断时（一行回显逐字各是一个输出），花在 ARP 等待上的时间不超过 1/(1 + NC_ARP_HOLDOFF_FACTOR)。
+ * 对端起来之后，最晚这段时间之后的第一个输出重新 ARP（本板 arptimeout 200 ms 时 2 s）；改了环境（如 setenv ncip）则下一个输出就 ARP。
+ */
+#define NC_ARP_HOLDOFF_FACTOR	10
+
+static ulong nc_arp_holdoff_ms;	/* 不为输出 ARP 的时长，0 表示不在退避 */
+static ulong nc_arp_holdoff_start;	/* 退避开始时的 get_timer(0) */
+static int nc_arp_holdoff_env_id;	/* 退避开始时的环境序号 */
+
+static bool nc_arp_held_off(void)
+{
+	if (!nc_arp_holdoff_ms)
+		return false;
+	if (env_get_id() == nc_arp_holdoff_env_id && get_timer(nc_arp_holdoff_start) < nc_arp_holdoff_ms)
+		return true;
+	nc_arp_holdoff_ms = 0;
+	return false;
+}
+
+/*
+ * 对端 MAC 还不知道（nc_ether 全 0）时，这一包由 net_send_udp_packet() 存下并发 ARP 请求，arp_wait_reply() 只收包等应答，最多一个 ARP 重发间隔（arptimeout，缺省 CONFIG_ARP_TIMEOUT）、不超过 NC_ARP_WAIT_MAX_MS，应答到了 arp_receive() 填好 nc_ether 并发出这一包，没等到就丢掉这一包，并按 NC_ARP_HOLDOFF_FACTOR 退避一段（环境没变时不再为输出 ARP）。
+ * 不为 ARP 跑 net_loop：那里的 ctrlc() 会经 console_tstc() 把串口等别的输入设备上已到的字节读走、不是 0x03 就丢（doc/README.iomux 的 CAVEATS：stdout 加 nc 之后串口粘贴丢字），主机不应答时又要等满 ARP 重发上限、经 net_start_again() 重启网卡，期间只能靠 Ctrl-C 打断。
+ */
 static void nc_send_packet(const char *buf, int len)
 {
 	struct udevice *eth;
 	int inited = 0;
+	bool resolve;
 	uchar *pkt;
-	uchar *ether;
-	struct in_addr ip;
 
 	debug_cond(DEBUG_DEV_PKT, "output: \"%*.*s\"\n", len, len, buf);
 
@@ -193,19 +203,25 @@ static void nc_send_packet(const char *buf, int len)
 	if (eth == NULL)
 		return;
 
-	if (!memcmp(nc_ether, net_null_ethaddr, 6)) {
-		if (eth_is_active(eth))
-			return;	/* inside net loop */
-		output_packet = buf;
-		output_packet_len = len;
-		input_recursion = 1;
-		net_loop(NETCONS); /* wait for arp reply and send packet */
-		input_recursion = 0;
-		output_packet_len = 0;
+	/*
+	 * 不在 net_loop 里时先按环境重读设置（ncip 等，环境没变时只比一次序号）：stdin 不含 nc、只有 stdout 含 nc 时，没有别的地方会重读——nc_start() 只在 net_loop(NETCONS) 里跑，nc_stdio_tstc() 只在 stdin 含 nc 时被调。
+	 * 别的命令的 net_loop 里不重读：DHCP 等会在循环里改环境，重读会清掉缓存的对端 MAC，循环里余下的输出就都因要 ARP 而丢掉；留到循环结束后的下一个输出。
+	 */
+	if (!eth_is_active(eth))
+		refresh_settings_from_env();
+
+	resolve = !memcmp(nc_ether, net_null_ethaddr, 6);
+	if (resolve && eth_is_active(eth))
+		return;	/* inside net loop */
+	if (resolve && nc_arp_held_off())
 		return;
-	}
 
 	if (!eth_is_active(eth)) {
+		/*
+		 * 驱动被 net_loop 之外的 eth_halt() 停过（如 bootm 失败返回前的 eth_halt()，boot/bootm.c）而上次协议仍是 NETCONS 时，只置状态（eth_init_state_only）就会在停着的驱动上发包；改记成别的协议，下面按需重新 start，与 nc_stdio_tstc() 同一处理。
+		 */
+		if (!eth_is_started(eth))
+			eth_set_last_protocol(BOOTP);
 		if (eth_is_on_demand_init()) {
 			if (eth_init() < 0)
 				return;
@@ -216,12 +232,25 @@ static void nc_send_packet(const char *buf, int len)
 
 		inited = 1;
 	}
+	/* ARP 请求要用当前的本机 MAC 与 arptimeout，照 net_loop 开头的做法刷新；arptimeout 不合法时（已打印原因）这一包不发 */
+	if (resolve) {
+		net_init();
+		if (arp_params_from_env())
+			goto out;
+	}
 	pkt = (uchar *)net_tx_packet + net_eth_hdr_size() + IP_UDP_HDR_SIZE;
 	memcpy(pkt, buf, len);
-	ether = nc_ether;
-	ip = nc_ip;
-	net_send_udp_packet(ether, ip, nc_out_port, nc_in_port, len);
+	if (net_send_udp_packet(nc_ether, nc_ip, nc_out_port, nc_in_port, len) > 0) {
+		ulong start = get_timer(0);
 
+		if (arp_wait_reply(NC_ARP_WAIT_MAX_MS)) {
+			nc_arp_holdoff_ms = NC_ARP_HOLDOFF_FACTOR * max(get_timer(start), 1UL);
+			nc_arp_holdoff_start = get_timer(0);
+			nc_arp_holdoff_env_id = env_get_id();
+		}
+	}
+
+out:
 	if (inited) {
 		if (eth_is_on_demand_init())
 			eth_halt();
