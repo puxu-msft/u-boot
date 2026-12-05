@@ -839,6 +839,15 @@ config XILINX_EMACLITE
 	help
 	  This MAC is present in Xilinx Microblaze, Zynq and ZynqMP SoCs.
 
+config ZX279131_ETH
+	bool "Sanechips/ZTE ZX279131 packet processor and switch Ethernet"
+	depends on ARCH_ZX279
+	select PHYLIB
+	select DM_MDIO
+	select MDIO_ZX279
+	help
+	  Enable the Ethernet driver for the Sanechips (ZTE) ZX279131 SoC: the packet processor and the switch with its four LAN ports (compatible "zte,zx279131-netfabric"). The register sequences are ported step by step from the vendor U-Boot of the ZTE ZXHN F7610M; the descriptor rings and buffer pool sit at the vendor's fixed place in low DRAM, which the device tree must reserve through memory-region. Link, speed and duplex come from the vendor register 0x1a of each GEPHY, read over the MDIO uclass; PHYLIB is selected only because DM_MDIO depends on it, no PHY driver is connected to these PHYs. With the environment variable ethlinkrequired set, start waits up to phy_aneg_timeout for a link on any port and fails with -ENOLINK otherwise. Stopping the DMA before booting an OS is done by the ZX279131 board code (board_quiesce_devices), not by this driver.
+
 config ZYNQ_GEM
 	select PHYLIB
 	bool "Xilinx Ethernet GEM"
