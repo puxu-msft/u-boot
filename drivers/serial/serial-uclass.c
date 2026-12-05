@@ -253,6 +253,10 @@ static void _serial_flush(struct udevice *dev)
 		;
 }
 
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+static void serial_rx_fill(struct udevice *dev);
+#endif
+
 static void _serial_putc(struct udevice *dev, char ch)
 {
 	struct dm_serial_ops *ops = serial_get_ops(dev);
@@ -263,6 +267,14 @@ static void _serial_putc(struct udevice *dev, char ch)
 
 	do {
 		err = ops->putc(dev, ch);
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+		/*
+		 * 等发送 FIFO 腾地方时顺手把接收 FIFO 抽进缓冲：一段长输出要等上百个字节时间，其间到的字节（如整段粘贴的下一行）不至于溢出。
+		 * 只在重定位之后做：重定位前抽进的字节存在重定位前的设备私有数据里，重定位后设备重新 probe 就没了，不抽反倒还留在硬件 FIFO 里。
+		 */
+		if (err == -EAGAIN && (gd->flags & GD_FLG_RELOC))
+			serial_rx_fill(dev);
+#endif
 	} while (err == -EAGAIN);
 
 	if (IS_ENABLED(CONFIG_CONSOLE_FLUSH_ON_NEWLINE) && ch == '\n')
@@ -312,7 +324,7 @@ static void _serial_puts(struct udevice *dev, const char *str)
 	} while (*str);
 }
 
-static int __serial_getc(struct udevice *dev)
+static int __maybe_unused __serial_getc(struct udevice *dev)
 {
 	struct dm_serial_ops *ops = serial_get_ops(dev);
 	int err;
@@ -337,19 +349,38 @@ static int __serial_tstc(struct udevice *dev)
 }
 
 #if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER)
-static int _serial_tstc(struct udevice *dev)
+/*
+ * 把硬件里已到的字节抽进 RX 缓冲，直到硬件空或缓冲满，不等待。
+ * 不可重入：开 SERIAL_RX_BUFFER_DRAIN 时 cyclic 回调在 schedule() 里调它，而不少驱动的 pending()、getc()、putc() 自己就调 schedule()（如 serial_pl01x.c 的 pl01x_tstc()）。外层查过“缓冲没满”之后、读字节之前若经驱动的 schedule() 进了一层把缓冲抽满，外层再存就会盖掉还没读的字节，所以里层直接返回，由外层接着抽。
+ * 带接收错误的字节存成 0，与不开缓冲时 __serial_getc() 的返回一致。
+ */
+static void serial_rx_fill(struct udevice *dev)
 {
+	struct dm_serial_ops *ops = serial_get_ops(dev);
 	struct serial_dev_priv *upriv = dev_get_uclass_priv(dev);
-	uint wr, avail;
+	int ch;
 
 	BUILD_BUG_ON_NOT_POWER_OF_2(CONFIG_SERIAL_RX_BUFFER_SIZE);
 
-	/* Read all available chars into the RX buffer while there's room */
-	avail = CONFIG_SERIAL_RX_BUFFER_SIZE - (upriv->wr_ptr - upriv->rd_ptr);
-	while (avail-- && __serial_tstc(dev)) {
-		wr = upriv->wr_ptr++ % CONFIG_SERIAL_RX_BUFFER_SIZE;
-		upriv->buf[wr] = __serial_getc(dev);
+	if (upriv->rx_filling)
+		return;
+	upriv->rx_filling = true;
+	while (upriv->wr_ptr - upriv->rd_ptr < CONFIG_SERIAL_RX_BUFFER_SIZE &&
+	       __serial_tstc(dev)) {
+		ch = ops->getc(dev);
+		if (ch == -EAGAIN)
+			break;
+		upriv->buf[upriv->wr_ptr++ % CONFIG_SERIAL_RX_BUFFER_SIZE] =
+			ch >= 0 ? ch : 0;
 	}
+	upriv->rx_filling = false;
+}
+
+static int _serial_tstc(struct udevice *dev)
+{
+	struct serial_dev_priv *upriv = dev_get_uclass_priv(dev);
+
+	serial_rx_fill(dev);
 
 	return upriv->rd_ptr != upriv->wr_ptr ? 1 : 0;
 }
@@ -357,17 +388,28 @@ static int _serial_tstc(struct udevice *dev)
 static int _serial_getc(struct udevice *dev)
 {
 	struct serial_dev_priv *upriv = dev_get_uclass_priv(dev);
-	char val;
 	uint rd;
 
-	if (upriv->rd_ptr == upriv->wr_ptr)
-		return __serial_getc(dev);
+	/* 等字节也经缓冲等，不直接等 UART：这个循环里 schedule() 调到的 cyclic 回调可能先把字节抽进缓冲 */
+	while (upriv->rd_ptr == upriv->wr_ptr) {
+		serial_rx_fill(dev);
+		if (upriv->rd_ptr == upriv->wr_ptr)
+			schedule();
+	}
 
 	rd = upriv->rd_ptr++ % CONFIG_SERIAL_RX_BUFFER_SIZE;
-	val = upriv->buf[rd];
 
-	return val;
+	return (unsigned char)upriv->buf[rd];
 }
+
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+static void serial_rx_cyclic(struct cyclic_info *c)
+{
+	struct serial_dev_priv *upriv = container_of(c, struct serial_dev_priv, rx_cyclic);
+
+	serial_rx_fill(upriv->rx_dev);
+}
+#endif
 
 #else /* CONFIG_IS_ENABLED(SERIAL_RX_BUFFER) */
 
@@ -585,6 +627,16 @@ static int serial_post_probe(struct udevice *dev)
 			return ret;
 	}
 
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+	/* 间隔 0：每次 schedule() 都抽，这一层不知道硬件 FIFO 多深、多久灌满 */
+	if (gd->flags & GD_FLG_RELOC) {
+		struct serial_dev_priv *rx_upriv = dev_get_uclass_priv(dev);
+
+		rx_upriv->rx_dev = dev;
+		cyclic_register(&rx_upriv->rx_cyclic, serial_rx_cyclic, 0, dev->name);
+	}
+#endif
+
 #if CONFIG_IS_ENABLED(DM_STDIO)
 	if (!(gd->flags & GD_FLG_RELOC))
 		return 0;
@@ -606,11 +658,14 @@ static int serial_post_probe(struct udevice *dev)
 
 static int serial_pre_remove(struct udevice *dev)
 {
-#if CONFIG_IS_ENABLED(SYS_STDIO_DEREGISTER)
-	struct serial_dev_priv *upriv = dev_get_uclass_priv(dev);
+	struct serial_dev_priv *upriv __maybe_unused = dev_get_uclass_priv(dev);
 
+#if CONFIG_IS_ENABLED(SYS_STDIO_DEREGISTER)
 	if (stdio_deregister_dev(upriv->sdev, true))
 		return -EPERM;
+#endif
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+	cyclic_unregister(&upriv->rx_cyclic);
 #endif
 
 	return 0;

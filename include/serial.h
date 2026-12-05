@@ -2,6 +2,9 @@
 #define __SERIAL_H__
 
 #include <post.h>
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+#include <cyclic.h>
+#endif
 
 struct serial_device {
 	/* enough bytes to match alignment of following func pointer */
@@ -275,6 +278,9 @@ struct dm_serial_ops {
  * @buf:	Pointer to the RX buffer
  * @rd_ptr:	Read pointer in the RX buffer
  * @wr_ptr:	Write pointer in the RX buffer
+ * @rx_filling:	正在往 RX 缓冲抽字节（防重入，见 serial_rx_fill()）
+ * @rx_cyclic:	cyclic 回调：每次 schedule() 把硬件里已到的字节抽进 RX 缓冲（SERIAL_RX_BUFFER_DRAIN）
+ * @rx_dev:	rx_cyclic 所属的设备
  */
 struct serial_dev_priv {
 	struct stdio_dev *sdev;
@@ -283,6 +289,11 @@ struct serial_dev_priv {
 	char buf[CONFIG_SERIAL_RX_BUFFER_SIZE];
 	uint rd_ptr;
 	uint wr_ptr;
+	bool rx_filling;
+#endif
+#if CONFIG_IS_ENABLED(SERIAL_RX_BUFFER_DRAIN)
+	struct cyclic_info rx_cyclic;
+	struct udevice *rx_dev;
 #endif
 };
 

@@ -125,12 +125,26 @@ config SERIAL_RX_BUFFER
 	  pasting longer strings, even when the RX FIFO of the UART is
 	  not big enough (e.g. 16 bytes on the normal NS16550).
 
+	  getc returns buffered characters as unsigned char, so 0x80 and above are not sign-extended where char is signed. tstc stops filling when the driver getc returns -EAGAIN instead of retrying it, and getc waits for a character through the buffer.
+
 config SERIAL_RX_BUFFER_SIZE
 	int "RX buffer size"
 	depends on SERIAL_RX_BUFFER
 	default 256
 	help
 	  The size of the RX buffer (needs to be power of 2)
+
+config SERIAL_RX_BUFFER_DRAIN
+	bool "Drain the UART into the RX buffer while U-Boot is busy"
+	depends on SERIAL_RX_BUFFER
+	depends on !CMD_STM32PROG_SERIAL
+	select CYCLIC
+	help
+	  Move the characters waiting in the UART receive FIFO into the RX buffer whenever U-Boot would otherwise leave the UART alone: a cyclic function registered for each serial device probed after relocation does it on every schedule() call, and putc does it while it waits for room in the transmit FIFO. Without it the RX buffer is filled only when the console polls the device (tstc/getc), so characters arriving while U-Boot runs some other loop or prints a long output are lost once a small hardware FIFO overflows: for example a 16-byte FIFO fills in 1.39 ms at 115200 baud, while a console mux polling netconsole as another input device, a network command, a delay loop or printing a screenful can keep the CPU away from the UART for longer.
+
+	  Only loops that call schedule() at least once per FIFO fill time are covered: net_loop() calls it on every iteration, udelay() once per call (and then once per CFG_WD_PERIOD), the console input loop on every poll. Long busy-waits without schedule() are not. Characters drained this way are still read by ctrlc() in loops that poll for Ctrl-C, as without the buffer.
+
+	  The cyclic function is registered for every serial device probed after relocation, not only for the console devices. Code that reads a UART through the driver ops instead of the serial uclass loses the characters drained into the buffer while it calls schedule(); stm32prog over UART does so, hence the dependency.
 
 config SERIAL_PUTS
 	bool "Enable printing strings all at once"
