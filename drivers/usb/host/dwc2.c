@@ -967,11 +967,30 @@ int _submit_bulk_msg(struct dwc2_priv *priv, struct usb_device *dev,
 	return chunk_msg(priv, dev, pipe, pid, usb_pipein(pipe), buffer, len);
 }
 
+/*
+ * 控制传输 SETUP、DATA、STATUS 三个阶段的 -EAGAIN 重试共用一个总时限，取 USB_TIMEOUT_MS（控制端点 1 秒，与本文件的 _submit_int_msg、EHCI 的 ehci_submit_async 同一个量），超过就返回 -ETIMEDOUT；还在时限内返回 -EAGAIN，调用者接着重试。
+ *
+ * -EAGAIN 来自 wait_for_chhltd 的 NAK、帧溢出与 chunk_msg 里 CSPLIT 连着 NYET 超过 4 帧：这几种情形通道都已停下，每一轮很快返回，没有总时限时设备一直 NAK 就一直重来，wait_for_bit 等通道停下时每一圈都喂看门狗，看门狗也救不回来。DMA 模式下非 split 的 NAK 由控制器自己重发、通道不停，由 wait_for_chhltd 的 2 秒超时兜住，走不到这里；会一直回到这里的主要是 split 事务（高速口后面经集线器接的全速、低速设备）的 NAK。
+ */
+static int dwc2_control_retry(struct usb_device *dev, int ret,
+			      unsigned long timeout)
+{
+	if (ret != -EAGAIN || get_timer(0) <= timeout)
+		return ret;
+#if CONFIG_IS_ENABLED(DM_USB)
+	dev_err(dev->dev, "Timeout on control transfer\n");
+#else
+	log_err("Timeout on control transfer\n");
+#endif
+	return -ETIMEDOUT;
+}
+
 static int _submit_control_msg(struct dwc2_priv *priv, struct usb_device *dev,
 			       unsigned long pipe, void *buffer, int len,
 			       struct devrequest *setup)
 {
 	int devnum = usb_pipedevice(pipe);
+	unsigned long timeout;
 	int ret, act_len;
 	u8 pid;
 	/* For CONTROL endpoint pid should start with DATA1 */
@@ -984,11 +1003,13 @@ static int _submit_control_msg(struct dwc2_priv *priv, struct usb_device *dev,
 					     setup);
 	}
 
+	timeout = get_timer(0) + USB_TIMEOUT_MS(pipe);
+
 	/* SETUP stage */
 	pid = DWC2_HC_PID_SETUP;
 	do {
 		ret = chunk_msg(priv, dev, pipe, &pid, 0, setup, 8);
-	} while (ret == -EAGAIN);
+	} while ((ret = dwc2_control_retry(dev, ret, timeout)) == -EAGAIN);
 	if (ret)
 		return ret;
 
@@ -1002,7 +1023,7 @@ static int _submit_control_msg(struct dwc2_priv *priv, struct usb_device *dev,
 			act_len += dev->act_len;
 			buffer += dev->act_len;
 			len -= dev->act_len;
-		} while (ret == -EAGAIN);
+		} while ((ret = dwc2_control_retry(dev, ret, timeout)) == -EAGAIN);
 		if (ret)
 			return ret;
 		status_direction = usb_pipeout(pipe);
@@ -1016,7 +1037,7 @@ static int _submit_control_msg(struct dwc2_priv *priv, struct usb_device *dev,
 	do {
 		ret = chunk_msg(priv, dev, pipe, &pid, status_direction,
 				priv->status_buffer, 0);
-	} while (ret == -EAGAIN);
+	} while ((ret = dwc2_control_retry(dev, ret, timeout)) == -EAGAIN);
 	if (ret)
 		return ret;
 
