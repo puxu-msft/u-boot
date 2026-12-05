@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * ZX279133 的 GICv3 安全侧初始化。
- * 基址与遍历规则取自本机运行期 DT；初始化序列来自 ZX279131 原厂 PSCI 的亲验反汇编，尚未在 ZX279133 真机验证。
- * 整机复位序列取自同 SoC 的 SR1010 U-Boot 2021.01（package/firmware/zte/flies/sr1010-uboot.bin，文件偏移 0x73b5c–0x73ba8）：芯片版本 0x425c/0x425d 分支先读改写 TOPCRM+0x208 置 bit0，再写 TOPCRM+0x204 = 1。F7615MV3 的原厂 DT 同样声明 reboot@10e10204、bit=0，SK-D840N 同族 DT 也一致；0x425b 分支的 +0x04/+0x48 不用于本板。序列尚未在 F7615MV3 真机验证。
+ * 基址与遍历规则取自本机运行期 DT；初始化序列来自 ZX279131 原厂 PSCI 的亲验反汇编，2026-12-05 在 F7615MV3 真机上验证（两颗重分发器都被内核找到，设备 docs/08-EL3-CHAINLOAD-ANALYSIS.md §10.3）。
+ * 整机复位序列取自同 SoC 的 SR1010 U-Boot 2021.01（package/firmware/zte/flies/sr1010-uboot.bin，文件偏移 0x73b5c–0x73ba8）：芯片版本 0x425c/0x425d 分支先读改写 TOPCRM+0x208 置 bit0，再写 TOPCRM+0x204 = 1。F7615MV3 的原厂 DT 同样声明 reboot@10e10204、bit=0，SK-D840N 同族 DT 也一致；0x425b 分支的 +0x04/+0x48 不用于本板。reset_cpu 已真机验证（设备 docs/08-EL3-CHAINLOAD-ANALYSIS.md §9），PSCI SYSTEM_RESET 2026-12-05 真机验证（docs/08 §10）。
  */
 #ifndef __MACH_ZX279133_LOCAL_H
 #define __MACH_ZX279133_LOCAL_H
@@ -37,6 +37,7 @@ extern uintptr_t zx279133_psci_topcrm;
  * PSCI 服务端的每核表（psci.c，在安全段里）。引导 OS 前由 psci_update_dt()（init.c 的 zx279133_psci_fill_cpus）按控制 DT 的 /cpus 填好：每核一项，reg 是 MPIDR 的亲和域（只支持一个簇、Aff0 小于 CONFIG_ARMV8_PSCI_NR_CPUS，与 psci.S 按 Aff0 分安全栈一致）；次级核的放行地址取自它的 cpu-release-addr（enable-method = "spin-table"）。
  * state 取 PSCI AFFINITY_INFO 的值（PSCI_AFFINITY_LEVEL_ON/OFF/ON_PENDING），启动核填 ON、其余填 OFF。parked 为 1 表示这颗核已经在本服务端的 EL3 等待循环里（psci_entry.S 的次级核入口 → psci.c 的 zx279133_psci_secondary_main），CPU_ON 只改 state 再 sev；启动核本来就由我们管，也填 1。次级核由 psci_arch_init() 在交给 OS 之前经放行地址一次性接进来（init.c 的 zx279133_psci_park_secondaries）；没接进来的核 parked 留 0，CPU_ON 回 INTERNAL_FAILURE。
  * 这些字段在 Linux 运行期间由两颗核在 EL3、MMU 关着时读写（数据访问按 Device-nGnRnE），不经缓存；先后由 dsb/dmb 保证（psci.c）。
+ * Linux 以 /memreserve/ 保留安全段、按可缓存映射它，EL3 按不缓存访问，这依赖 Cortex-A53 的不缓存访问不查缓存（Cortex-A53 TRM 6.2）；换到会查缓存的核时要把安全段改成 reserved-memory 加 no-map。
  */
 struct zx279133_psci_cpu {
 	u64 mpidr;
@@ -48,14 +49,11 @@ struct zx279133_psci_cpu {
 };
 
 /*
- * 启动核交给 OS 前在 EL3 上的逐核控制寄存器（psci.c，在安全段里），由 psci_arch_init() 读启动核的现值存进来，次级核进非安全世界之前照写（zx279133_psci_percpu_restore），两颗核交给 Linux 时一致。启动核的这几项是原厂启动链留下的（本机未读过现值）；次级核停在原厂 U-Boot 等待环里时，这几项里原厂只写过 CNTFRQ_EL0（25 MHz，与启动核相同），掩膜 ROM 置过 CPUECTLR 的 SMPEN，其余是复位值；照抄启动核，不另定值。
- * CPUACTLR_EL1、CPUECTLR_EL1 是 Cortex-A53 的实现定义寄存器，只在启动核是 A53 时读写（a53 非 0）。
+ * 启动核交给 OS 前在 EL3 上的逐核控制寄存器（psci.c，在安全段里），由 psci_arch_init() 读启动核的现值存进来，次级核进非安全世界之前照写（zx279133_psci_percpu_restore），两颗核交给 Linux 时一致。CNTFRQ_EL0 在启动核上由 start.S 按 CONFIG_COUNTER_FREQUENCY 写（真机 25 MHz；QEMU 变体不设，沿用 QEMU 给的值），照抄它，QEMU 里也对；CPUECTLR_EL1 照抄启动核并强制置 SMPEN。MDCR_EL3、ACTLR_EL3 与 CPUACTLR_EL1 的勘误位不照抄，两颗核各自经 el3.h 的 zx279_el3_init 写定值。
+ * CPUECTLR_EL1 是 Cortex-A53 的实现定义寄存器，只在启动核是 A53 时读写（a53 非 0）。
  */
 struct zx279133_psci_percpu {
 	u64 cntfrq;
-	u64 mdcr_el3;
-	u64 actlr_el3;
-	u64 cpuactlr;
 	u64 cpuectlr;
 	u64 a53;
 };
@@ -78,7 +76,7 @@ void __noreturn zx279133_psci_secondary_entry(void);
 #define ZX279133_GICR_TYPER_VLPIS	BIT(1)
 #define ZX279133_GICR_TYPER_LAST	BIT(4)
 #define ZX279133_GICR_SGI_FRAME	0x10000
-#define ZX279133_ICC_SRE_SRE_ENABLE	0x9
+#define ZX279133_ICC_SRE_EL3_BITS	0xf	/* SRE、DFB、DIB、Enable：同原厂（U+0x1b64、S:0x211928）、SR1010 与主线 gic_64.S；DFB、DIB 关掉 IRQ/FIQ 旁路 */
 #define ZX279133_GIC_POLL_LIMIT	10000000
 
 static __always_inline bool zx279133_gic_wait_clear(uintptr_t reg, u32 mask)
@@ -135,7 +133,7 @@ static __always_inline void zx279133_gic_secure_percpu(void)
 	u64 v;
 
 	asm volatile("mrs %0, " __stringify(ICC_SRE_EL3) : "=r" (v));
-	asm volatile("msr " __stringify(ICC_SRE_EL3) ", %0" : : "r" (v | ZX279133_ICC_SRE_SRE_ENABLE));
+	asm volatile("msr " __stringify(ICC_SRE_EL3) ", %0" : : "r" (v | ZX279133_ICC_SRE_EL3_BITS));
 	isb();
 	asm volatile("msr " __stringify(ICC_CTLR_EL3) ", xzr");
 	isb();
@@ -152,14 +150,10 @@ static __always_inline void zx279133_psci_percpu_save(struct zx279133_psci_percp
 	u64 midr;
 
 	asm volatile("mrs %0, cntfrq_el0" : "=r" (p->cntfrq));
-	asm volatile("mrs %0, mdcr_el3" : "=r" (p->mdcr_el3));
-	asm volatile("mrs %0, actlr_el3" : "=r" (p->actlr_el3));
 	asm volatile("mrs %0, midr_el1" : "=r" (midr));
 	p->a53 = (midr & ZX279133_MIDR_PART_MASK) == ZX279133_MIDR_CORTEX_A53;
-	if (p->a53) {
-		asm volatile("mrs %0, s3_1_c15_c2_0" : "=r" (p->cpuactlr));	/* CPUACTLR_EL1 */
+	if (p->a53)
 		asm volatile("mrs %0, s3_1_c15_c2_1" : "=r" (p->cpuectlr));	/* CPUECTLR_EL1 */
-	}
 }
 
 /*
@@ -168,12 +162,8 @@ static __always_inline void zx279133_psci_percpu_save(struct zx279133_psci_percp
 static __always_inline void zx279133_psci_percpu_restore(const struct zx279133_psci_percpu *p)
 {
 	asm volatile("msr cntfrq_el0, %0" : : "r" (p->cntfrq));
-	asm volatile("msr mdcr_el3, %0" : : "r" (p->mdcr_el3));
-	asm volatile("msr actlr_el3, %0" : : "r" (p->actlr_el3));
-	if (p->a53) {
-		asm volatile("msr s3_1_c15_c2_0, %0" : : "r" (p->cpuactlr));
+	if (p->a53)
 		asm volatile("msr s3_1_c15_c2_1, %0" : : "r" (p->cpuectlr | ZX279133_A53_CPUECTLR_SMPEN));
-	}
 	isb();
 }
 #endif
