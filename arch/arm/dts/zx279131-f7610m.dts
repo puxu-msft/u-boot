@@ -11,6 +11,8 @@
 
 /dts-v1/;
 
+#include <dt-bindings/clock/zte,zx279131-clk.h>
+
 / {
 	model = "ZTE ZXHN F7610M";
 	/* 原厂 DT 的根节点写作 compatible = "zte,131g"、model = "ZTE 131G"（原厂 FIT 里的 fdt@131G） */
@@ -69,10 +71,33 @@
 		ranges;
 		bootph-all;
 
-		/* 顶层时钟与复位控制器。U-Boot 用它的整机复位序列（arch/arm/mach-zx279/zx279131/zx279131.h，reset_cpu() 与 EL3 上的 PSCI SYSTEM_RESET 都从这里取基址），netfabric 停机另读 +0x4c 的网口时钟位（netfabric.c）。原厂 DT 第 146–148 行写作 topcrm@10e10000、compatible = "zte,zx279131-topcrm"；节点名照本仓 OpenWrt 的 zx279131.dtsi */
+		/* 顶层时钟与复位控制器。U-Boot 用它的整机复位序列（arch/arm/mach-zx279/zx279131/zx279131.h，reset_cpu() 与 EL3 上的 PSCI SYSTEM_RESET 都从这里取基址），netfabric 停机另读 +0x4c 的网口时钟位（netfabric.c）；时钟门控由 drivers/clk/clk-zx279131.c 开关（序号同原厂 DT 的 clocks 引用，dt-bindings/clock/zte,zx279131-clk.h）；USB2 PHY 按 phandle 取它的 reg，写 +0xfc 与 +0x50（drivers/phy/phy-zx279131-usb.c）。原厂 DT 第 146–148 行写作 topcrm@10e10000、compatible = "zte,zx279131-topcrm"、#clock-cells = <1>；节点名照本仓 OpenWrt 的 zx279131.dtsi */
 		topcrm: clock-controller@10e10000 {
 			compatible = "zte,zx279131-topcrm";
 			reg = <0x0 0x10e10000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		/* dwc2 的 USB2 PHY（PHY 块 0x15100000，原厂 DT 里没有，原厂内核只在 dwc2_driver_probe 里以立即数 ioremap 它；devices/openwrt/zte-f7610m/docs/10-UBOOT-USB.md §2.3）。0 号是 USB2；1 号留给第二步的 USB3，本版驱动拒绝。reg 只写原厂用到的 +0x00..+0x60 所在的一页（原厂 ioremap 了 1 MiB） */
+		usbphy: phy@15100000 {
+			compatible = "zte,zx279131-usb-phy";
+			reg = <0x0 0x15100000 0x0 0x1000>;
+			#phy-cells = <1>;
+			zte,topcrm = <&topcrm>;
+			zte,pon-reg0 = <&pon_reg0>;
+			/* PHY+0x00 的 bit[2:0]：原厂按板级 ID 选值，F7610M 的板级 ID 0x82（原厂 dmesg “product_vid = 130”）在置 5 的那一组里；板型专用 */
+			zte,usb2-tune = <5>;
+		};
+
+		/* 机身唯一的 USB 口的 USB2 线接这个控制器（原厂 Linux 插盘实测 “usb 1-1: … using dwc2”，devices/openwrt/zte-f7610m/docs/10-UBOOT-USB.md §3）。原厂 DT 第 335–341 行写作 compatible = "zte,zx279131-dwc2"，只有 reg、中断（SPI 46）与 dr_mode；SoC 专名后加 "snps,dwc2" 让上游驱动（drivers/usb/host/dwc2.c）匹配。时钟是原厂时钟树里归 usb0 的两个 TOPCRM 门控 usb0_ahb_hclk、usb0_apb_pclk（+0x64 的 bit0、bit21；原厂不开、运行期读到已开，自研 U-Boot 显式打开）；clock-names 照上游绑定（dts/upstream/Bindings/usb/dwc2.yaml 只许 otg、utmi，按这个顺序），上游 dwc2 用 clk_get_bulk 按序号取、不看名字，第二个门控是否就是 UTMI 时钟原厂件里没有；不列 resets：USB2 的复位位由 PHY 驱动按原厂时序放开，上游 dwc2 的 reset_assert/deassert 会打乱先后。U-Boot 不用中断，不写 interrupts */
+		usb@16100000 {
+			compatible = "zte,zx279131-dwc2", "snps,dwc2";
+			reg = <0x0 0x16100000 0x0 0x10000>;
+			clocks = <&topcrm ZX279131_TOP_USB0_AHB_HCLK>, <&topcrm ZX279131_TOP_USB0_APB_PCLK>;
+			clock-names = "otg", "utmi";
+			phys = <&usbphy 0>;
+			phy-names = "usb2-phy";
+			dr_mode = "host";
 		};
 
 		/* 引脚复用。U-Boot 只用它写 SPI NAND 的三笔（board/zte/f7610m/f7610m.c 的 board_init），没有驱动绑定它。原厂 DT 第 160–162 行写作 pinmux@0x10e20000、compatible = "zte,zx279131-pinmux" */
@@ -142,13 +167,13 @@
 			};
 		};
 
-		/* 原厂 DT 第 321–326 行 pon@10e00000（compatible = "zte,zx279131-pon"）reg 的第一段，块名与用途原厂件里没有；节点本体与 U 盘分支 wip/zx279131-usb 的 pon_reg0 逐字相同，并入时去掉一份。以太网驱动经 netfabric 的 zte,pon-reg0 取它的 reg、写 +0xc0 一个字（原厂 GEPHY 侧初始化 0x880269a4）；没有驱动绑定它。同一原厂节点的 0x17000000 那段是下面的 pon */
+		/* 原厂 DT 第 321–326 行 pon@10e00000（compatible = "zte,zx279131-pon"）reg 的第一段，块名与用途原厂件里没有。U-Boot 只用这一段里的两个字，各是一笔整字写：以太网驱动经 netfabric 的 zte,pon-reg0 写 +0xc0（原厂 GEPHY 侧初始化 0x880269a4），USB2 PHY 经它自己节点里同名的 zte,pon-reg0 写 +0x98（原厂 USB2 PHY 序列，devices/openwrt/zte-f7610m/docs/10-UBOOT-USB.md §2.3 步 7），所以只描述这一段；没有驱动绑定它，两处都按 phandle 取它的 reg。同一原厂节点的 0x17000000 那段是下面的 pon */
 		pon_reg0: pon@10e00000 {
 			compatible = "zte,zx279131-pon";
 			reg = <0x0 0x10e00000 0x0 0x10000>;
 		};
 
-		/* LSP1 的时钟与复位。原厂 DT 第 174–180 行写作 lsp1crpm@14f00000、compatible = "zte,zx279131-lsp1crpm"、#clock-cells = <1>。以太网驱动经 netfabric 的 zte,lsp1crpm 取它的 reg、写 +0x04 一个字（原厂 GEPHY 侧初始化 0x8802697c，docs/09 的 U10）；本分支没有驱动绑定它，并入 U 盘分支后它的时钟驱动（drivers/clk/clk-zx279131.c，匹配 zte,zx279131-lsp1crpm）会绑到这个节点上 */
+		/* LSP1 的时钟与复位。原厂 DT 第 174–180 行写作 lsp1crpm@14f00000、compatible = "zte,zx279131-lsp1crpm"、#clock-cells = <1>。以太网驱动经 netfabric 的 zte,lsp1crpm 取它的 reg、写 +0x04 一个字（原厂 GEPHY 侧初始化 0x8802697c，docs/09 的 U10）；时钟驱动 drivers/clk/clk-zx279131.c 按 compatible 绑定它（LSP1 的门控表），现在没有使用者向它要时钟 */
 		lsp1crpm: clock-controller@14f00000 {
 			compatible = "zte,zx279131-lsp1crpm";
 			reg = <0x0 0x14f00000 0x0 0x1000>;

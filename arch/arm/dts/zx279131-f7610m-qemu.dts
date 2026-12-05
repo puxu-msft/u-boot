@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * zx279131-f7610m.dts 的 QEMU（-M virt -cpu cortex-a53 -m 2048）变体，只用来在主机上模拟“U-Boot 作为 payload”的引导逻辑：映像头入口、位置无关重定位、相对 BSS 的初始栈、DT 报内存、重定位到可用 DRAM 顶端、控制台与命令行。
- * 与真机的差别：串口换成 virt 的标准 PL011（0x09000000，ARM 原版布局），看门狗、TOPCRM、网络 fabric、MDIO、PON 两段（pon_reg0 与 pon）与 LSP1 时钟复位节点指到 DRAM 之外的 RAM（看门狗驱动不编进 QEMU 变体），复位、停机与停狗序列写进去不起作用，只供核对写入；次级核的放行邮箱同样在 DRAM 之外的 RAM，掩膜 ROM 的等待循环由 check_payload_qemu.py 放进去；GICv3 是 virt 在 gic-version=3 时的分发器与重分发器地址（-smp 2，两个重分发器）；SPI Flash 控制器节点同真机，但 QEMU 变体的配置打开了 ZX279_SFC_MODEL，驱动不碰 reg，寄存器组与 SPI NAND 是内存里的软件模型（drivers/spi/zx279_sfc_model.c）；内存节点与刷写红线与真机共用同一份 dtsi（[0x80000000, 0x9d000000)，virt 在 -m 2048 时 RAM 覆盖 0x40000000–0xc0000000）。
+ * 与真机的差别：串口换成 virt 的标准 PL011（0x09000000，ARM 原版布局），看门狗、TOPCRM、网络 fabric、MDIO、PON 两段（pon_reg0 与 pon）、LSP1 时钟复位、USB2 PHY 与 dwc2 节点指到 DRAM 之外的 RAM（看门狗驱动不编进 QEMU 变体），复位、停机、停狗、USB2 PHY 序列与 USB 时钟门控写进去不起作用，只供核对写入；另加 virt 的 PCIe 主机（给 qemu-xhci 与 usb-storage 用，只验 U 盘一级的上层）；次级核的放行邮箱同样在 DRAM 之外的 RAM，掩膜 ROM 的等待循环由 check_payload_qemu.py 放进去；GICv3 是 virt 在 gic-version=3 时的分发器与重分发器地址（-smp 2，两个重分发器）；SPI Flash 控制器节点同真机，但 QEMU 变体的配置打开了 ZX279_SFC_MODEL，驱动不碰 reg，寄存器组与 SPI NAND 是内存里的软件模型（drivers/spi/zx279_sfc_model.c）；内存节点与刷写红线与真机共用同一份 dtsi（[0x80000000, 0x9d000000)，virt 在 -m 2048 时 RAM 覆盖 0x40000000–0xc0000000）。
  * 它不证明任何真机外设：ZX 布局的串口、SFC 的真实寄存器、看门狗这些驱动不在这条验证里；软件模型验证的是 spi-nand 核心、HYF 表项、mtd 命令与红线门这些与寄存器无关的上层，以及执行器的序列与原厂序列的一致（模型按原厂序列与数据手册检查契约）。
  */
 
 /dts-v1/;
+
+#include <dt-bindings/clock/zte,zx279131-clk.h>
 
 / {
 	model = "ZTE ZXHN F7610M (QEMU virt payload simulation)";
@@ -56,6 +58,42 @@
 		topcrm: clock-controller@7ff00000 {
 			compatible = "zte,zx279131-topcrm";
 			reg = <0x0 0x7ff00000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		/* 假的 USB2 PHY 块与 dwc2：virt 没有这两个块，指到 DRAM 节点之外的 RAM（0x7ff70000、0x7ff80000 起），节点写法同真机，USB2 PHY 序列与时钟门控照常写进去（连同上面假 TOPCRM 的 +0x50、+0x64、+0xfc 与下面假 pon 第一段 pon_reg0 的 +0x98），devices/openwrt/zte-f7610m 的 tools/uboot-usb-qemu.py 经 QEMU monitor 读回核对终值；dwc2 的 GSNPSID 读到 0，上游驱动报 “SNPSID invalid” 拒绝 probe，usb start 照常扫下面的 xHCI */
+		usbphy: phy@7ff70000 {
+			compatible = "zte,zx279131-usb-phy";
+			reg = <0x0 0x7ff70000 0x0 0x1000>;
+			#phy-cells = <1>;
+			zte,topcrm = <&topcrm>;
+			zte,pon-reg0 = <&pon_reg0>;
+			zte,usb2-tune = <5>;
+		};
+
+		usb@7ff80000 {
+			compatible = "zte,zx279131-dwc2", "snps,dwc2";
+			reg = <0x0 0x7ff80000 0x0 0x10000>;
+			clocks = <&topcrm ZX279131_TOP_USB0_AHB_HCLK>, <&topcrm ZX279131_TOP_USB0_APB_PCLK>;
+			clock-names = "otg", "utmi";
+			phys = <&usbphy 0>;
+			phy-names = "usb2-phy";
+			dr_mode = "host";
+		};
+
+		/*
+		 * virt 的 PCIe（pci-host-ecam-generic），只给 U 盘一级的上层验证用：真机的 dwc2 在 virt 里没有，QEMU 的 USB 主机控制器挂在 PCIe 上（qemu-xhci），usb-storage 接在它下面，usb start、USB 存储、分区、FAT/ext4/exFAT 与 env 里的扫描脚本这些与控制器无关的上层照真机走一遍。ECAM 取 virt 的低地址那段（0x3f000000，16 条总线），要 -M virt,highmem-ecam=off 才映射；I/O 窗口 0x3eff0000；32 位 MMIO 窗口只取 virt 的 [0x10000000, 0x3eff0000) 里 0x20000000 以上的一段，不与 SFC 模型节点的 0x10d0f000 同区。
+		 * 配置里没有 PCI_INIT_R：起机不枚举，用到时先 pci enum（devices/openwrt/zte-f7610m 的 tools/uboot-usb-qemu.py 这样做）；check_payload_qemu.py 的 QEMU（highmem-ecam 缺省开、ECAM 在高地址）里这段不映射，起机不碰它就不受影响。
+		 */
+		pcie@3f000000 {
+			compatible = "pci-host-ecam-generic";
+			device_type = "pci";
+			reg = <0x0 0x3f000000 0x0 0x1000000>;
+			bus-range = <0x0 0xf>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges = <0x01000000 0x0 0x00000000 0x0 0x3eff0000 0x0 0x00010000>,
+				 <0x02000000 0x0 0x20000000 0x0 0x20000000 0x0 0x1eff0000>;
 		};
 
 		/* 假的网络 fabric：virt 没有这几个块，三段都指到 DRAM 节点之外的 RAM（pp 0x7f000000、sw 0x7f400000、rst 0x7f900000，与真机同样的段内偏移），交给 OS 前的停机序列照常写进去、不起作用；check_payload_qemu.py 先经 -device loader 往假 TOPCRM 与这几段里放“网口用过”的初值，引导后经 QEMU monitor 读回核对停机写下的终值 */
@@ -130,7 +168,7 @@
 			reg = <0x0 0x7ff40000 0x0 0x1000>;
 		};
 
-		/* 假的 LSP1 时钟复位块与 pon 第一段：同样指到 DRAM 节点之外的 RAM，只给以太网驱动的 probe 取基址（它在 QEMU 变体里随后因没有 memory-region 失败）。pon_reg0 的节点本体与 U 盘分支 wip/zx279131-usb 的逐字相同（同一块、同一个假地址），并入时去掉一份 */
+		/* 假的 LSP1 时钟复位块与 pon 第一段：同样指到 DRAM 节点之外的 RAM。以太网驱动的 probe 取两者的基址（它在 QEMU 变体里随后因没有 memory-region 失败）；USB2 PHY 序列往 pon 第一段 +0x98 写一笔（见上面 USB2 PHY 一组） */
 		lsp1crpm: clock-controller@7ff50000 {
 			compatible = "zte,zx279131-lsp1crpm";
 			reg = <0x0 0x7ff50000 0x0 0x1000>;
