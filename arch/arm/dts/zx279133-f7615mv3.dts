@@ -24,7 +24,7 @@
 
 	/*
 	 * 次级核的放行地址给 PSCI 服务端用（arch/arm/mach-zx279/zx279133/init.c 的 zx279133_psci_fill_cpus），目标 DT 的 enable-method 由 fdt_psci 改成 psci。
-	 * 经原厂 U-Boot 提示符接力时，cpu1 停在原厂 U-Boot _start 的 MULTIENTRY 等待环里（EL3，wfe，按 64 位读 iRAM 0x204000，非 0 就 br），原厂 standalone bootm 不碰它；字节证据见设备 docs/08-EL3-CHAINLOAD-ANALYSIS.md §10。0x204000 只对这条启动路径成立：自研 U-Boot 当第一级时 cpu1 在掩膜 ROM 里等 0x21fff0。
+	 * 经原厂 U-Boot 提示符接力时，cpu1 停在原厂 U-Boot _start 的 MULTIENTRY 等待环里（EL3，wfe，按 64 位读 iRAM 0x204000，非 0 就 br），原厂 standalone bootm 不碰它；字节证据见设备 docs/09-SECONDARY-CPU-PSCI.md §2.2–§2.3。0x204000 只对这条启动路径成立：自研 U-Boot 当第一级时 cpu1 在掩膜 ROM 里等 0x21fff0。
 	 */
 	cpus {
 		#address-cells = <1>;
