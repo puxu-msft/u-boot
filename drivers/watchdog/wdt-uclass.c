@@ -151,6 +151,17 @@ int wdt_start(struct udevice *dev, u64 timeout_ms, ulong flags)
 	return ret;
 }
 
+bool wdt_is_running(struct udevice *dev)
+{
+	struct wdt_priv *priv;
+
+	if (!device_active(dev))
+		return false;
+	priv = dev_get_uclass_priv(dev);
+
+	return priv->running;
+}
+
 int wdt_stop(struct udevice *dev)
 {
 	const struct wdt_ops *ops = device_get_ops(dev);

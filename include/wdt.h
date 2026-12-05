@@ -39,6 +39,14 @@ int wdt_set_force_autostart(struct udevice *dev);
 int wdt_start(struct udevice *dev, u64 timeout_ms, ulong flags);
 
 /*
+ * 这颗看门狗是否已由 U-Boot 起好：wdt_start() 成功过、之后没有 wdt_stop()（WATCHDOG 打开时周期喂狗随之在跑）。设备没激活时为 false。
+ *
+ * @dev: WDT Device
+ * @return: true if started and not stopped since
+ */
+bool wdt_is_running(struct udevice *dev);
+
+/*
  * Stop the timer, thus disabling the Watchdog. Use wdt_start to start it again.
  *
  * @dev: WDT Device

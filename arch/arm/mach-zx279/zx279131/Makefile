@@ -2,6 +2,10 @@
 
 obj-y	+= init.o
 obj-y	+= netfabric.o
+ifndef CONFIG_XPL_BUILD
+obj-y	+= boot_control.o
+obj-y	+= save_boot_params.o
+endif
 obj-$(CONFIG_ARMV8_PSCI) += psci.o
 obj-$(CONFIG_ARMV8_PSCI) += psci_entry.o
 obj-$(CONFIG_$(PHASE_)ZX279131_DDR_INIT) += spl_console.o

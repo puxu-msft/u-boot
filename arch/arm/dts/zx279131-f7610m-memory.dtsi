@@ -6,6 +6,8 @@
  *
  * u-boot,relocation-limit：U-Boot 重定位自己的顶（board_get_usable_ram_top()，见 arch/arm/mach-zx279/zx279131/init.c）。0x90000000 对两条进入通道各有依据：从原厂 U-Boot 提示符进入（pure EL3）时，原厂 U-Boot 自己的占用全在 0x9F32xxxx 以上（真机原厂 bdinfo：relocaddr 0x9FD86000、sp start 0x9F345E30），它留下的包处理器 DMA 目标全在 [0x80000000, 0x80a80000)（对着原厂 U-Boot 逐个核过的常量；jumbo 池的上沿是推断，步长取 16 位上限也止于 0x82400000 之下；NAND 一级引导与 TPL 解密件里都没有 PP 基址的引用），0x90000000 之下的重定位区两边都不压；经原厂 Linux 的 kexec 式交接进入（EL1）时，缺省的重定位顶 DRAM 上沿正是原厂 Linux 先分配大缓冲的地方（swiotlb 在 0x9cec9000–0x9cf09000，USB/PCIe 的 DMA 缓冲也从高地址往下分配），交接只停了网口，USB 与 PCIe 的总线主控还可能 DMA，U-Boot 的 malloc 区压在上面会被随机踩坏——这一条通道上的值还要上机读 /proc/iomem 与各缓冲的位置后定稿（devices/openwrt/zte-f7610m 的 docs/TASKS.md）；载入区的避让窗口 [limit - 32 MiB, memory 上沿) 随它变，门禁（tools/u-boot/check_payload_qemu.py 的放置策略）从 DTB 里读这两个数。
  *
+ * u-boot,boot-control：启动控制块（起点与长度），F7610M 持久启动链里选择存根与 U-Boot 共用（arch/arm/mach-zx279/zx279131/boot_control.c）：在交接记录区的最后 64 字节、独占一条缓存行，不碰记录区首字的回原厂标记；布局、魔数与这个地址的单一真源是 devices/openwrt/zte-f7610m 的 tools/uboot-persist/boot_control.h，那边的 pack.py 读 u-boot.bin 追加的 DT 核对这里与它一致。
+ *
  * u-boot,handoff-record 与 u-boot,handoff-marker-magic：交接记录区（给新内核的 DTB 里的 handoff-record，起点与长度；原厂视角这段空闲，docs/04 §6、docs/05 §5）与 U-Boot 的“起来了”标记。U-Boot 回原厂之前（reset_cpu()：倒计时后的 reset 与别的 reset 都经过它）往记录区的第一个字写这个魔数（0x4c354f4b，数值读作 ASCII “L5OK”，小端存进内存的字节序是 4b 4f 35 4c）并把缓存写回 DRAM，没接串口时回原厂后由 record-read.sh 读回判读。载入区不得压住这一段（check_payload_qemu.py 的放置策略从 DTB 里读）。
  */
 	memory@80000000 {
@@ -14,4 +16,5 @@
 		u-boot,relocation-limit = /bits/ 64 <0x90000000>;
 		u-boot,handoff-record = <0x84500000 0x4000>;
 		u-boot,handoff-marker-magic = <0x4c354f4b>;
+		u-boot,boot-control = <0x84503fc0 0x40>;
 	};

@@ -11,6 +11,7 @@
 #include <init.h>
 #include <linux/errno.h>
 #include <linux/kernel.h>
+#include <mach/zx279131-boot-control.h>
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -38,6 +39,14 @@ int board_init(void)
 	/* 启动参数区：DRAM 起点之上 0x100，Linux booti 不用它，留给需要的老接口 */
 	gd->bd->bi_boot_params = gd->ram_base + 0x100;
 	f7610m_spi_nand_pinmux();
+
+	return 0;
+}
+
+/* 环境就绪之后：认出这一次是否经 osgi1 启动包的选择存根进入，是就换上经存根进入用的 bootcmd 与 bootdelay（arch/arm/mach-zx279/zx279131/boot_control.c） */
+int board_late_init(void)
+{
+	zx279131_boot_control_late_init();
 
 	return 0;
 }

@@ -8,12 +8,15 @@ config TARGET_ZTE_F7610M
 	select ZX279131
 	select SUPPORT_SPL
 	select LINUX_KERNEL_IMAGE_HEADER if !SPL
+	select BOARD_LATE_INIT if !SPL
 	help
 	  The ZTE ZXHN F7610M is the China Mobile customised ONT built on the Sanechips ZX279131, a dual-core Cortex-A53 SoC with 512 MiB of DDR, a SPI NAND flash controller, two PCIe controllers, USB, a PON MAC and a built-in 4-port gigabit PHY.
 
 	  U-Boot proper remains a payload loaded by a running vendor system with DDR already initialised. The SPL variants add the vendor-compatible DDR initialisation for the reset path, with a read-only NAND mechanism proxy and a serial YMODEM test path.
 
 	  Every U-Boot proper defconfig for this target must explicitly enable POSITION_INDEPENDENT, ENV_RELOC_GD_ENV_ADDR and ARMV8_PSCI. The device build entry checks these symbols after configuration and fails if any is missing.
+
+	  U-Boot proper also recognises an entry through the selector stub of the osgi1 boot package (the vendor side loads the package and calls the stub; what triggers it at power-on is still open): board_late_init() checks the entry registers and the boot control block declared by u-boot,boot-control in the control DT, arms "return to the vendor system once" in the block until an OS takes over, and switches bootcmd to "zxboot autoboot", which boots the targets in zx_boot_targets instead of returning to the vendor system.
 
 endchoice
 
@@ -84,6 +87,13 @@ config CMD_ZX279131_NETFABRIC
 	depends on ZX279131 && CMDLINE
 	help
 	  Adds the netfabric command: "netfabric [status]" prints the clock and reset bits, the SMAC, BMU and DMA counters and the packet processor base registers; "netfabric quiesce" closes receive and resets the packet processor and switch, the same stop U-Boot performs before booting an OS. Meant for checking the stop on the board.
+
+config CMD_ZXBOOT
+	bool "zxboot command: boot control block shared with the selector stub"
+	depends on ZX279131 && CMDLINE && !SPL
+	default y
+	help
+	  Adds the zxboot command for the boot control block that U-Boot shares with the selector stub at the head of the osgi1 boot package (its address is u-boot,boot-control in the memory node of the control DT): "zxboot status" prints the block, the watchdogs and whether this boot came through the selector; "zxboot autoboot" is the bootcmd after a selector entry: a stop window that only a complete stop string (zx_selector_stopkey) ends, so noise on a floating serial RX line cannot hold the board at the prompt (the stop string withdraws "return to the vendor system once"), then a check that every watchdog is running, then zx_selector_boot with Ctrl-C checking disabled; anything that does not hand over to an OS resets the board with "return to the vendor system once" armed. "zxboot vendor-once" sets that flag by hand (kept when an OS is booted); "zxboot clear" clears the whole block (vendor-once, attempt counter, entered mark). Without this command a selector entry keeps the default bootcmd.
 
 config SYS_VENDOR
 	default "zte" if TARGET_ZTE_F7610M

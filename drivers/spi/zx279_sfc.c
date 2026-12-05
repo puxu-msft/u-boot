@@ -18,6 +18,7 @@
 #include <dm.h>
 #include <env.h>
 #include <errno.h>
+#include <mapmem.h>
 #include <spi.h>
 #include <spi-mem.h>
 #include <asm/io.h>
@@ -44,6 +45,35 @@ struct zx279_sfc_priv {
 #ifdef CONFIG_ZX279_SFC_MODEL
 static void zx279_sfc_model_delay_us(void *ctx, unsigned int us)
 {
+}
+
+/* 模型 NAND 的预置描述头（ZX279_SFC_MODEL_PRELOAD 指向它，数据紧跟在后面）：QEMU 用例经 -device loader 放进去，起机时 flash 里就已有内容 */
+#define ZX_SFC_PRELOAD_MAGIC	0x4c50585a	/* "ZXPL" */
+
+struct zx_sfc_preload {
+	u32 magic;
+	u32 offset;	/* NAND 字节偏移，擦除块的整数倍 */
+	u32 len;	/* 数据字节数，擦除块的整数倍 */
+	u32 reserved;
+};
+
+static int zx279_sfc_model_preload(struct udevice *dev, struct zx_sfc_model *m)
+{
+	const struct zx_sfc_preload *p;
+	int ret;
+
+	if (!CONFIG_ZX279_SFC_MODEL_PRELOAD)
+		return 0;
+	p = map_sysmem(CONFIG_ZX279_SFC_MODEL_PRELOAD, sizeof(*p));
+	if (p->magic != ZX_SFC_PRELOAD_MAGIC)
+		return 0;
+	ret = zx_sfc_model_import(m, (const u8 *)(p + 1), p->offset, p->len);
+	if (ret) {
+		dev_err(dev, "model preload at %#x (NAND offset %#x, %#x bytes) failed: %d\n", CONFIG_ZX279_SFC_MODEL_PRELOAD, p->offset, p->len, ret);
+		return ret;
+	}
+	printf("zx279_sfc model: preloaded %#x bytes at NAND offset %#x from %#x\n", p->len, p->offset, CONFIG_ZX279_SFC_MODEL_PRELOAD);
+	return 0;
 }
 #else
 static u32 zx279_sfc_rd(void *ctx, unsigned int reg)
@@ -261,6 +291,9 @@ static int zx279_sfc_probe(struct udevice *dev)
 	priv->io.wr = zx_sfc_model_wr;
 	priv->io.delay_us = zx279_sfc_model_delay_us;
 	printf("zx279_sfc: WARNING: software model of the controller and a SPI NAND (test build, not real hardware)\n");
+	ret = zx279_sfc_model_preload(dev, priv->model);
+	if (ret)
+		return ret;
 #else
 	priv->base = dev_read_addr_ptr(dev);
 	if (!priv->base)

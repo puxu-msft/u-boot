@@ -27,6 +27,7 @@
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include <asm/io.h>
+#include <mach/zx279131-boot-control.h>
 #include <mach/zx279131-netfabric.h>
 #include "zx279131.h"
 
@@ -138,7 +139,7 @@ static const char *zx279131_netfabric_outcome(int ret)
 	}
 }
 
-/* 先置“已交出”再停机：停机结果那一行要打印，netconsole 开着时打印会经 eth_init() 调网卡驱动的 start，驱动看到这个标志就不再碰硬件 */
+/* bootm_final 打出 “Starting kernel ...” 之后调（其后还有 dm_remove_devices_active 与 boot_jump_linux 的清理和跳转）：先置“已交出”再停 PP DMA，再撤掉经选择存根进入时自动置的回原厂标记（boot_control.c，没经存根进入时什么都不做）。“已交出”要在两处打印之前置上：停机结果与撤标记各打一行，netconsole 开着时打印会经 eth_init() 调网卡驱动的 start，驱动看到这个标志就不再碰硬件 */
 void board_quiesce_devices(void)
 {
 	int ret;
@@ -148,6 +149,7 @@ void board_quiesce_devices(void)
 
 	if (ret)
 		printf("netfabric: %s\n", zx279131_netfabric_outcome(ret));
+	zx279131_boot_control_os_handoff();
 }
 
 #ifdef CONFIG_CMD_ZX279131_NETFABRIC
