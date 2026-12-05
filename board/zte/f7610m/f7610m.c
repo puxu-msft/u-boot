@@ -7,6 +7,7 @@
 #include <asm/global_data.h>
 #include <asm/io.h>
 #include <dm/ofnode.h>
+#include <env.h>
 #include <fdt_support.h>
 #include <init.h>
 #include <linux/errno.h>
@@ -111,4 +112,26 @@ int board_fixup_memory_banks(void *blob, u64 start[], u64 size[], int banks)
 		       (unsigned long long)keep_start[i], (unsigned long long)(keep_start[i] + keep_size[i]),
 		       (unsigned long long)(keep_size[i] >> 20));
 	return fdt_fixup_memory_banks(blob, keep_start, keep_size, n);
+}
+
+/*
+ * 启动来源写进交给内核的设备树：环境变量 zx_boot_source 有值时，写成 /chosen 的 homeiot,boot-source（OpenWrt 里读 /proc/device-tree/chosen/homeiot,boot-source，撤了串口之后靠它核对这次从哪一级起来）。
+ * flash 一级（f7610m.env 的 zx_fit_boot）在 booti 之前设 zx_boot_source=flash osgi1、booti 返回后撤掉；U 盘与网络两级的 boot.scr 在 booti 之前自己用 fdt set 写这个属性、不设这个变量，这里不动它们写的值。
+ * 在 image_setup_libfdt() 里调用：fdt_chosen() 已建好 /chosen，设备树已按 CONFIG_SYS_FDT_PAD 留了余量，不用在 booti 之前改设备树的长度（那会把头里声明的长度改成实际长度，掩盖 booti 原地扩容时的 lmb 冲突）。
+ * 写不进去只打一行、照常启动：这个属性只用来核对来源，返回错误会让 booti 失败。
+ */
+int ft_board_setup(void *blob, struct bd_info *bd)
+{
+	const char *src = env_get("zx_boot_source");
+	int node, ret;
+
+	if (!src || !*src)
+		return 0;
+	node = fdt_find_or_add_subnode(blob, 0, "chosen");
+	ret = node < 0 ? node : fdt_setprop_string(blob, node, "homeiot,boot-source", src);
+	if (ret < 0)
+		printf("FDT: could not write homeiot,boot-source into /chosen (%s), booting without it\n", fdt_strerror(ret));
+	else
+		printf("FDT: /chosen homeiot,boot-source = \"%s\"\n", src);
+	return 0;
 }
