@@ -679,6 +679,14 @@ static int xhci_address_device(struct usb_device *udev, int root_portnr)
 	ctrl_ctx = xhci_get_input_control_ctx(virt_dev->in_ctx);
 	ctrl_ctx->add_flags = cpu_to_le32(SLOT_FLAG | EP0_FLAG);
 	ctrl_ctx->drop_flags = 0;
+	/*
+	 * The input control context was written after
+	 * xhci_setup_addressable_virt_dev() flushed the slot and EP0 contexts:
+	 * flush it too, as xhci_configure_endpoints() does for the whole input
+	 * context, or a controller whose reads do not snoop the CPU cache sees
+	 * stale add flags and fails the command with a Parameter Error.
+	 */
+	xhci_flush_cache((uintptr_t)ctrl_ctx, sizeof(*ctrl_ctx));
 
 	xhci_queue_command(ctrl, virt_dev->in_ctx->dma,
 			   slot_id, 0, TRB_ADDR_DEV);
