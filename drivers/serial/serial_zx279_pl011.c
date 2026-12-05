@@ -71,10 +71,8 @@ static int zx279_pl011_getc(struct udevice *dev)
 	if (zx_uart_rd(plat->base, ZX_UART_FR) & ZX_UART_FR_RXFE)
 		return -EAGAIN;
 	data = zx_uart_rd(plat->base, ZX_UART_DR);
-	/* 带错误标志的字节丢掉：不在这里清错误状态寄存器（本布局的 ECR 偏移没有核对） */
-	if (data & ZX_UART_DR_ERROR)
-		return -1;
-	return data & 0xff;
+	/* 帧错、校验错、break 的字节丢掉，只带 OE 的照常收（zx_uart_rx_byte）；不清错误状态寄存器（本布局的 ECR 偏移没有核对，DR 里的标志逐字节随数据给出，用不着它） */
+	return zx_uart_rx_byte(data);
 }
 
 static int zx279_pl011_pending(struct udevice *dev, bool input)
