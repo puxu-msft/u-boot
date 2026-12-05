@@ -31,8 +31,16 @@
 #define ZX_UART_FR_RXFE		(1U << 4)
 #define ZX_UART_FR_BUSY_MASK	0x300U
 
-/* DR 的 [11:8] 是接收错误标志（与 ARM 原版同） */
-#define ZX_UART_DR_ERROR	0xf00U
+/*
+ * DR 的 [11:8] 是接收错误标志，位序与 ARM 原版同：原厂 4.1.25 内核 pl011_int（build/vendor-kernel/vmlinux.elf）先 tst #0xf00 再逐位判 BE（bit10，0xffffffc000327570）、PE（bit9，0xffffffc0003275d8）、FE（bit8，0xffffffc0003275dc）、OE（bit11，0xffffffc0003275bc）。
+ * OE 标的是“这个字节进 FIFO 之前接收 FIFO 满过、丢过字节”，这个字节本身是好的：原厂内核对 OE 只计数，字节照常交给 uart_insert_char（0xffffffc000327540 起把 0x800 当溢出标记传进去）。FE/PE/BE 的字节本身是坏的。
+ */
+#define ZX_UART_DR_OE		(1U << 11)
+#define ZX_UART_DR_BE		(1U << 10)
+#define ZX_UART_DR_PE		(1U << 9)
+#define ZX_UART_DR_FE		(1U << 8)
+#define ZX_UART_DR_BAD		(ZX_UART_DR_BE | ZX_UART_DR_PE | ZX_UART_DR_FE)
+#define ZX_UART_DR_ERROR	(ZX_UART_DR_OE | ZX_UART_DR_BAD)
 
 #define ZX_UART_LCRH_WLEN_8	(3U << 5)
 #define ZX_UART_LCRH_FEN	(1U << 4)
@@ -57,6 +65,16 @@ static inline bool zx_uart_divisors(u32 clock, u32 baud, u32 *ibrd, u32 *fbrd)
 	temp = (8 * remainder) / baud;
 	*fbrd = (temp >> 1) + (temp & 1);
 	return true;
+}
+
+/*
+ * 从一次 DR 读数取收到的字节：帧错、校验错、break 的字节返回 -1（丢掉）；只带 OE 的字节照常返回（同原厂内核），溢出丢掉的是它之前的字节，再丢它只会多丢一个——Ctrl-C 恰好是溢出后的第一个字节时就收不到。
+ */
+static inline int zx_uart_rx_byte(u32 dr)
+{
+	if (dr & ZX_UART_DR_BAD)
+		return -1;
+	return dr & 0xff;
 }
 
 #endif /* __SERIAL_ZX279_PL011_H */
