@@ -50,6 +50,18 @@
 
 #include "zx279131-f7610m-memory.dtsi"
 
+	/* 包处理器的缓冲池、空闲表与描述符环，布局照原厂 U-Boot 写死在这一段（devices/openwrt/zte-f7610m 的 docs/09-UBOOT-NET.md §2.1，以太网驱动 drivers/net/zx279131_eth.c 核对 memory-region 正好是它）。LMB 从控制 DT 读入保留区，tftp 等载入命令因此不会写进来；交给 OS 的 DT 不含它，交出前 netfabric 停机复位 PP（board_quiesce_devices），Linux 照常使用这段内存。只放真机 DTS：QEMU 变体的门禁要求 LMB 的第一段保留区顶到重定位上限 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		netfabric_dma: dma@80000000 {
+			reg = <0x0 0x80000000 0x0 0xa80000>;
+			no-map;
+		};
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <2>;
@@ -102,13 +114,90 @@
 			};
 		};
 
-		/* 网络 fabric：包处理器（PP，0x18000000 起，BMU 在 +0x10000、DMA 在 +0x18000）与交换（SW，0x1a000000 起，SMAC n 在 +0x40000·(n+1)），名字与 pp、sw 两段同本仓 OpenWrt 的 netfabric 节点（vendor-dts:295–332）；U-Boot 只用它在交给 OS 前停住 PP 的 DMA（arch/arm/mach-zx279/zx279131/netfabric.c），所以另列第三段 rst：原厂 pon_reset 写的 CRM_SW_CFG_RST（0x17240004，原厂 u-boot 分区文件偏移 0xa6d0 的打印串这样叫它；另一半 CRM_SW_CFG_RST_SW 在 sw 段 +0x2c0004）。OpenWrt 那边的驱动不碰复位，只列 pp 与 sw */
+		/* MDIO 控制器，接 4 个 LAN 口的 GEPHY（MDIO 地址 0x0a–0x0d，原厂 U-Boot 的 PHY 表在文件偏移 0x543d0）。驱动 drivers/net/mdio-zx279.c；PHY 节点不写 compatible，不让通用 PHY 驱动绑上去（genphy 的 config 会软复位 BMCR，冲掉 IDO 配置）。zte,gephy-ido-bin 是原厂从 eFuse 0x14f0d21c 的 bit25:24 读的工艺分档，本机 1（devices/openwrt/zte-f7610m 的 docs/01-OPENWRT-PORT-ANALYSIS.md §1.8，转录），以太网驱动按它写 IDO 配置、不碰 eFuse */
+		mdio: mdio@14f01000 {
+			compatible = "zte,zx279131-mdio";
+			reg = <0x0 0x14f01000 0x0 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gephy0: ethernet-phy@a {
+				reg = <0x0a>;
+				zte,gephy-ido-bin = <1>;
+			};
+
+			gephy1: ethernet-phy@b {
+				reg = <0x0b>;
+				zte,gephy-ido-bin = <1>;
+			};
+
+			gephy2: ethernet-phy@c {
+				reg = <0x0c>;
+				zte,gephy-ido-bin = <1>;
+			};
+
+			gephy3: ethernet-phy@d {
+				reg = <0x0d>;
+				zte,gephy-ido-bin = <1>;
+			};
+		};
+
+		/* 原厂 DT 第 321–326 行 pon@10e00000（compatible = "zte,zx279131-pon"）reg 的第一段，块名与用途原厂件里没有；节点本体与 U 盘分支 wip/zx279131-usb 的 pon_reg0 逐字相同，并入时去掉一份。以太网驱动经 netfabric 的 zte,pon-reg0 取它的 reg、写 +0xc0 一个字（原厂 GEPHY 侧初始化 0x880269a4）；没有驱动绑定它。同一原厂节点的 0x17000000 那段是下面的 pon */
+		pon_reg0: pon@10e00000 {
+			compatible = "zte,zx279131-pon";
+			reg = <0x0 0x10e00000 0x0 0x10000>;
+		};
+
+		/* LSP1 的时钟与复位。原厂 DT 第 174–180 行写作 lsp1crpm@14f00000、compatible = "zte,zx279131-lsp1crpm"、#clock-cells = <1>。以太网驱动经 netfabric 的 zte,lsp1crpm 取它的 reg、写 +0x04 一个字（原厂 GEPHY 侧初始化 0x8802697c，docs/09 的 U10）；本分支没有驱动绑定它，并入 U 盘分支后它的时钟驱动（drivers/clk/clk-zx279131.c，匹配 zte,zx279131-lsp1crpm）会绑到这个节点上 */
+		lsp1crpm: clock-controller@14f00000 {
+			compatible = "zte,zx279131-lsp1crpm";
+			reg = <0x0 0x14f00000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		/* PON 块：U-Boot 只在网口初始化时写一次 PON_WORK_MODE（+0x18 = 0，原厂 pon_init 0x88009fe8）。单列一个节点、由 netfabric 的 zte,pon 引用，不并进 netfabric 的 reg：tools/u-boot 的门禁按 pp、sw、rst 三段核对 netfabric 节点 */
+		pon: pon@17000000 {
+			compatible = "zte,zx279131-pon";
+			reg = <0x0 0x17000000 0x0 0x1000>;
+		};
+
+		/* 网络 fabric：包处理器（PP，0x18000000 起，BMU 在 +0x10000、DMA 在 +0x18000）与交换（SW，0x1a000000 起，SMAC n 在 +0x40000·(n+1)），名字与 pp、sw 两段同本仓 OpenWrt 的 netfabric 节点（vendor-dts:295–332）。第三段 rst 是原厂 pon_reset 写的 CRM_SW_CFG_RST（0x17240004，原厂 u-boot 分区文件偏移 0xa6d0 的打印串这样叫它；另一半 CRM_SW_CFG_RST_SW 在 sw 段 +0x2c0004），OpenWrt 那边的驱动不碰复位，只列 pp 与 sw。两处用它：以太网驱动 drivers/net/zx279131_eth.c（四个 LAN 口，ports 给出各口的 PHY；zte,topcrm、zte,pon、zte,lsp1crpm、zte,pon-reg0 指它另外要写的四个块），交给 OS 前停住 PP 的 DMA（arch/arm/mach-zx279/zx279131/netfabric.c，驱动没 probe 时也停） */
 		netfabric@18000000 {
 			compatible = "zte,zx279131-netfabric";
 			reg = <0x0 0x18000000 0x0 0x1000000>,
 			      <0x0 0x1a000000 0x0 0x1000000>,
 			      <0x0 0x17240000 0x0 0x1000>;
 			reg-names = "pp", "sw", "rst";
+			memory-region = <&netfabric_dma>;
+			zte,topcrm = <&topcrm>;
+			zte,pon = <&pon>;
+			zte,lsp1crpm = <&lsp1crpm>;
+			zte,pon-reg0 = <&pon_reg0>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					phy-handle = <&gephy0>;
+				};
+
+				port@1 {
+					reg = <1>;
+					phy-handle = <&gephy1>;
+				};
+
+				port@2 {
+					reg = <2>;
+					phy-handle = <&gephy2>;
+				};
+
+				port@3 {
+					reg = <3>;
+					phy-handle = <&gephy3>;
+				};
+			};
 		};
 
 		/* 两颗 LSP1 看门狗：原厂系统交接前都在跑（16 秒），U-Boot 接手后沿用 16 秒并周期喂狗；clock-frequency 是计数速率 1024 Hz（原厂内核打印 “zxwdt[N]: heartbeat 16 sec, clock 1024”）。原厂 DT 写作 compatible = "zte,lsp1-watchdog"；名字照本仓 OpenWrt 的 ZX279133（zte,zx279133-watchdog，同寄存器、同 KEY、同地址）的写法 */

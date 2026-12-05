@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * zx279131-f7610m.dts 的 QEMU（-M virt -cpu cortex-a53 -m 2048）变体，只用来在主机上模拟“U-Boot 作为 payload”的引导逻辑：映像头入口、位置无关重定位、相对 BSS 的初始栈、DT 报内存、重定位到可用 DRAM 顶端、控制台与命令行。
- * 与真机的差别：串口换成 virt 的标准 PL011（0x09000000，ARM 原版布局），看门狗、TOPCRM 与网络 fabric 节点指到 DRAM 之外的 RAM（看门狗驱动不编进 QEMU 变体），复位、停机与停狗序列写进去不起作用，只供核对写入；次级核的放行邮箱同样在 DRAM 之外的 RAM，掩膜 ROM 的等待循环由 check_payload_qemu.py 放进去；GICv3 是 virt 在 gic-version=3 时的分发器与重分发器地址（-smp 2，两个重分发器）；SPI Flash 控制器节点同真机，但 QEMU 变体的配置打开了 ZX279_SFC_MODEL，驱动不碰 reg，寄存器组与 SPI NAND 是内存里的软件模型（drivers/spi/zx279_sfc_model.c）；内存节点与刷写红线与真机共用同一份 dtsi（[0x80000000, 0x9d000000)，virt 在 -m 2048 时 RAM 覆盖 0x40000000–0xc0000000）。
+ * 与真机的差别：串口换成 virt 的标准 PL011（0x09000000，ARM 原版布局），看门狗、TOPCRM、网络 fabric、MDIO、PON 两段（pon_reg0 与 pon）与 LSP1 时钟复位节点指到 DRAM 之外的 RAM（看门狗驱动不编进 QEMU 变体），复位、停机与停狗序列写进去不起作用，只供核对写入；次级核的放行邮箱同样在 DRAM 之外的 RAM，掩膜 ROM 的等待循环由 check_payload_qemu.py 放进去；GICv3 是 virt 在 gic-version=3 时的分发器与重分发器地址（-smp 2，两个重分发器）；SPI Flash 控制器节点同真机，但 QEMU 变体的配置打开了 ZX279_SFC_MODEL，驱动不碰 reg，寄存器组与 SPI NAND 是内存里的软件模型（drivers/spi/zx279_sfc_model.c）；内存节点与刷写红线与真机共用同一份 dtsi（[0x80000000, 0x9d000000)，virt 在 -m 2048 时 RAM 覆盖 0x40000000–0xc0000000）。
  * 它不证明任何真机外设：ZX 布局的串口、SFC 的真实寄存器、看门狗这些驱动不在这条验证里；软件模型验证的是 spi-nand 核心、HYF 表项、mtd 命令与红线门这些与寄存器无关的上层，以及执行器的序列与原厂序列的一致（模型按原厂序列与数据手册检查契约）。
  */
 
@@ -65,6 +65,81 @@
 			      <0x0 0x7f400000 0x0 0x400000>,
 			      <0x0 0x7f900000 0x0 0x1000>;
 			reg-names = "pp", "sw", "rst";
+			zte,topcrm = <&topcrm>;
+			zte,pon = <&pon>;
+			zte,lsp1crpm = <&lsp1crpm>;
+			zte,pon-reg0 = <&pon_reg0>;
+
+			/* 同真机的四口与 PHY；没有 memory-region（真机的 reserved-memory 不进 QEMU 变体：门禁要求 LMB 的第一段保留区顶到重定位上限），以太网驱动的 probe 因此在解析完其余属性后失败、开机打 “No ethernet found.”，引导不受影响。数据通路在 QEMU 里验不了，寄存器序列由 tools/uboot-net-gate.py 在 unicorn 里对着原厂 U-Boot 核 */
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					phy-handle = <&gephy0>;
+				};
+
+				port@1 {
+					reg = <1>;
+					phy-handle = <&gephy1>;
+				};
+
+				port@2 {
+					reg = <2>;
+					phy-handle = <&gephy2>;
+				};
+
+				port@3 {
+					reg = <3>;
+					phy-handle = <&gephy3>;
+				};
+			};
+		};
+
+		/* 假的 MDIO 控制器与 PON 块：同样指到 DRAM 节点之外的 RAM，引导不碰它们（MDIO 总线在网卡第一次 start 时才 probe） */
+		mdio: mdio@7ff30000 {
+			compatible = "zte,zx279131-mdio";
+			reg = <0x0 0x7ff30000 0x0 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gephy0: ethernet-phy@a {
+				reg = <0x0a>;
+				zte,gephy-ido-bin = <1>;
+			};
+
+			gephy1: ethernet-phy@b {
+				reg = <0x0b>;
+				zte,gephy-ido-bin = <1>;
+			};
+
+			gephy2: ethernet-phy@c {
+				reg = <0x0c>;
+				zte,gephy-ido-bin = <1>;
+			};
+
+			gephy3: ethernet-phy@d {
+				reg = <0x0d>;
+				zte,gephy-ido-bin = <1>;
+			};
+		};
+
+		pon: pon@7ff40000 {
+			compatible = "zte,zx279131-pon";
+			reg = <0x0 0x7ff40000 0x0 0x1000>;
+		};
+
+		/* 假的 LSP1 时钟复位块与 pon 第一段：同样指到 DRAM 节点之外的 RAM，只给以太网驱动的 probe 取基址（它在 QEMU 变体里随后因没有 memory-region 失败）。pon_reg0 的节点本体与 U 盘分支 wip/zx279131-usb 的逐字相同（同一块、同一个假地址），并入时去掉一份 */
+		lsp1crpm: clock-controller@7ff50000 {
+			compatible = "zte,zx279131-lsp1crpm";
+			reg = <0x0 0x7ff50000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		pon_reg0: pon@7ff60000 {
+			compatible = "zte,zx279131-pon";
+			reg = <0x0 0x7ff60000 0x0 0x10000>;
 		};
 
 		/* virt（gic-version=3）的 GICv3：分发器 0x08000000、重分发器 0x080a0000 起，两颗核各一个 128 KiB 的重分发器（-smp 2） */

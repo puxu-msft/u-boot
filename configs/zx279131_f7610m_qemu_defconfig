@@ -1,4 +1,4 @@
-# zx279131_f7610m_defconfig 的 QEMU（-M virt -cpu cortex-a53 -m 2048）变体：只在主机上模拟“U-Boot 作为 payload”的引导逻辑（映像头入口、位置无关重定位、DT 报内存、控制台），外加 SPI Flash 控制器的软件模型（ZX279_SFC_MODEL：内存里的寄存器组与一颗 HYF2GQ4UAACAE 型 SPI NAND），让 spi-nand 核心、mtd 命令与刷写红线门在 QEMU 里整条链路真跑；不含真机外设的真实寄存器。入口与载入约定同 zx279131_f7610m_defconfig。
+# zx279131_f7610m_defconfig 的 QEMU（-M virt -cpu cortex-a53 -m 2048）变体：只在主机上模拟“U-Boot 作为 payload”的引导逻辑（映像头入口、位置无关重定位、DT 报内存、控制台），外加 SPI Flash 控制器的软件模型（ZX279_SFC_MODEL：内存里的寄存器组与一颗 HYF2GQ4UAACAE 型 SPI NAND），让 spi-nand 核心、mtd 命令与刷写红线门在 QEMU 里整条链路真跑；不含真机外设的真实寄存器。网络栈与 zx279131 网卡驱动随真机配置一起编进来，只为让两个变体的命令集与环境一致：QEMU 设备树的 netfabric 节点不给 memory-region，网卡 probe 在碰任何寄存器之前就失败（eth_initialize 打 “No ethernet found.”），网络命令在 QEMU 里不可用，网卡的寄存器序列由 tools/uboot-net-gate.py 在主机上对照原厂二进制核对。入口与载入约定同 zx279131_f7610m_defconfig。
 CONFIG_ARM=y
 CONFIG_ARCH_ZX279=y
 CONFIG_POSITION_INDEPENDENT=y
@@ -17,21 +17,28 @@ CONFIG_ARMV8_PSCI_NR_CPUS=2
 # CONFIG_PSCI_RESET is not set
 CONFIG_BOOTDELAY=10
 CONFIG_SYS_PBSIZE=1049
-CONFIG_SYS_CONSOLE_IS_IN_ENV=y
+CONFIG_CONSOLE_MUX=y
 CONFIG_HUSH_PARSER=y
 CONFIG_SYS_PROMPT="ZX279131-qemu# "
 CONFIG_SYS_MAXARGS=16
 CONFIG_CMD_MTD=y
 CONFIG_CMD_CACHE=y
+CONFIG_CMD_DHCP=y
+CONFIG_CMD_MII=y
+CONFIG_CMD_PING=y
 CONFIG_CMD_MTDPARTS=y
 CONFIG_CMD_LOG=y
 CONFIG_CMD_ZX279131_NETFABRIC=y
 CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG=y
-CONFIG_NO_NET=y
+CONFIG_ARP_TIMEOUT=200
+CONFIG_NET_RETRY_COUNT=16
+# CONFIG_BOOTDEV_ETH is not set
+CONFIG_NETCONSOLE=y
 # CONFIG_MMC is not set
 CONFIG_MTD=y
 CONFIG_DM_MTD=y
 CONFIG_MTD_SPI_NAND=y
+CONFIG_ZX279131_ETH=y
 CONFIG_DM_SERIAL=y
 CONFIG_PL01X_SERIAL=y
 CONFIG_SPI=y
