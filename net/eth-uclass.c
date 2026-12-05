@@ -409,6 +409,17 @@ int eth_is_active(struct udevice *dev)
 	return priv->state == ETH_STATE_ACTIVE;
 }
 
+bool eth_is_started(struct udevice *dev)
+{
+	struct eth_device_priv *priv;
+
+	if (!dev || !device_active(dev))
+		return false;
+
+	priv = dev_get_uclass_priv(dev);
+	return priv->running;
+}
+
 int eth_send(void *packet, int length)
 {
 	struct udevice *current;
