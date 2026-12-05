@@ -172,7 +172,7 @@ static const u32 zx_brg_writes[][2] = {
 	{ 0x3e4, 0x0000001e }, { 0x014, 0x01000000 }, { 0x01c, 0x00078001 }, { 0x008, 0x00260000 },
 };
 
-/* SPA 写 PVID 的端口表（原厂 0x88040448，文件 0x40c48）。原厂循环的第一轮用的是寄存器初值 0、不读表头，于是写的是 0,1,2,3,4,5,6,0,0：端口 0 写了三次，这里照写 */
+/* SPA 写 PVID 的端口表（原厂 0x88040448，文件 0x40c48）。原厂循环的第一轮用的是寄存器初值 0、不读表头，于是写的是 0,1,2,3,4,5,6,0,0：端口 0 写了三次，这里照写。真机上端口 4、5 的 PVID 写 1 读回 0，原因未定；原厂同样写 1（反汇编 0x8800bf7c–0x8800bfc8，docs/09 §8.4.1 C 组），这里照写 */
 static const s8 zx_spa_ports[] = { 0, 1, 2, 3, 4, -1, 5, 6, 0, 0 };
 
 static bool zx_down(struct zx279131_eth_priv *priv)
@@ -529,7 +529,7 @@ static int zx_ports_update(struct udevice *dev, struct zx279131_eth_priv *priv, 
 }
 
 /*
- * 链路等待，按内容取自 GS2107 的 airoha_eth（en751221_wait_link，devices/openwrt/cmcc-gs2107 的 local/0047 一族），只保留“必须有链路”模式；原厂不等链路，pon_reset 与清 BMCR.PDOWN 之后链路要重新协商，原厂第一次 ping 因此落空（docs/09 §1.6）。
+ * 链路等待，按内容取自 GS2107 的 airoha_eth（en751221_wait_link，devices/openwrt/cmcc-gs2107 的 local/0047 一族），只保留“必须有链路”模式；原厂不等链路，开机后马上 ping 时第一次 eth_init 链路还没起来、不开口，第一次 ping 因此落空；pon_reset 与 GEPHY 的 IDO 重写都不打断已建立的链路（真机实测，docs/09 §8.4.1 B 组与 §6 U3）。
  * 先照原厂对四个口各做一遍逐口处理。环境变量 ethlinkrequired 为真（y、1、t）时，没有一个口有链路就每 ZX_LINK_POLL_MS 毫秒再做一遍，直到某个口起来，上限 phy_aneg_timeout（缺省 CONFIG_PHY_ANEG_TIMEOUT），Ctrl-C 可中断（返回 -EINTR，同 net_loop 自己被打断时）；到上限仍没有链路就返回 -ENOLINK，start 失败、tftpboot 立即失败（eth_init 把 start 的错误码交回 net_loop），网络启动探测据此跳过网络一级。等满上限超时过一次之后、看到任一口有链路之前，后续 start 只做一遍、不再等满（netconsole 的输出每次都可能 start 一次）；Ctrl-C 打断的那次不记；PP 重新初始化时这个记忆清掉。不设 ethlinkrequired 时与原厂相同，只做一遍、不等。
  * 每次的等待毫秒数写进运行期变量 ethlinkwaitms（只在内存里），供网络取到的启动脚本打出来。
  */

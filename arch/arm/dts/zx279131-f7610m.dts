@@ -139,7 +139,7 @@
 			};
 		};
 
-		/* MDIO 控制器，接 4 个 LAN 口的 GEPHY（MDIO 地址 0x0a–0x0d，原厂 U-Boot 的 PHY 表在文件偏移 0x543d0）。驱动 drivers/net/mdio-zx279.c；PHY 节点不写 compatible，不让通用 PHY 驱动绑上去（genphy 的 config 会软复位 BMCR，冲掉 IDO 配置）。zte,gephy-ido-bin 是原厂从 eFuse 0x14f0d21c 的 bit25:24 读的工艺分档，本机 1（devices/openwrt/zte-f7610m 的 docs/01-OPENWRT-PORT-ANALYSIS.md §1.8，转录），以太网驱动按它写 IDO 配置、不碰 eFuse */
+		/* MDIO 控制器，接 4 个 LAN 口的 GEPHY（MDIO 地址 0x0a–0x0d，原厂 U-Boot 的 PHY 表在文件偏移 0x543d0）。驱动 drivers/net/mdio-zx279.c；PHY 节点不写 compatible，不让通用 PHY 驱动绑上去（genphy 的 config 会软复位 BMCR，冲掉 IDO 配置）。zte,gephy-ido-bin 是原厂从 eFuse 0x14f0d21c 的 bit25:24 读的工艺分档，本机 1（2026-12-05 原厂提示符下实测 0x14f0d21c=0x0102ec00、bin=1，09:27 与 15:36 两次开机读数相同，devices/openwrt/zte-f7610m 的 docs/09 §8.4.1 A 组），以太网驱动按它写 IDO 配置、不碰 eFuse */
 		mdio: mdio@14f01000 {
 			compatible = "zte,zx279131-mdio";
 			reg = <0x0 0x14f01000 0x0 0x1000>;
