@@ -303,6 +303,12 @@ config PHY_MTK_XSPHY
 	  USB3.1 GEN2 controllers on MediaTek chips. The driver supports
 	  multiple USB2.0, USB3.1 GEN2 ports.
 
+config PHY_ZX279131_USB
+	bool "Sanechips ZX279131 USB PHY"
+	depends on PHY && ZX279131
+	help
+	  USB2 PHY of the Sanechips ZX279131 SoC (ZTE ZXHN F7610M), used by the DWC2 host controller at 0x16100000. The init sequence follows the vendor kernel register by register: TOPCRM writes (including the USB2 reset release bits), one word in the block at 0x10e00000 and the PHY block at 0x15100000.
+
 config PHY_NPCM_USB
 	bool "Nuvoton NPCM USB PHY support"
 	depends on PHY
