@@ -26,7 +26,7 @@ ulong		arp_wait_timer_start;
 int		arp_wait_try;
 /*
  * 本次网络命令的 ARP 重发间隔（毫秒）与放弃门槛：环境变量 arptimeout（1–60000）、arpretrycount（1–99999）显式给值时用它们，没给时用 CONFIG_ARP_TIMEOUT、CONFIG_NET_RETRY_COUNT；
- * 每次 net_loop 开始时由 arp_params_from_env 读一遍，值不合法时这次网络命令直接失败、不进重试；间隔的生效值在每次 ARP 等待开始时写进运行期变量 arptimeoutms（只在内存里），供启动脚本回显。
+ * 每次 net_loop 开始时由 arp_params_from_env 读一遍，值不合法时这次网络命令直接失败、不进重试；间隔的生效值在每次 ARP 等待开始时写进运行期变量 arptimeoutms（只在内存里），供启动脚本回显，值没变就不写（见 arp_publish_timeout）。
  */
 static ulong	arp_timeout = CONFIG_ARP_TIMEOUT;
 static ulong	arp_retry_count = CONFIG_NET_RETRY_COUNT;
@@ -104,10 +104,23 @@ int arp_params_from_env(void)
 			     &arp_retry_count);
 }
 
+/*
+ * 把重发间隔的生效值写进 arptimeoutms，与现值逐字相同时不写：env_set() 每次都让环境序号加一，而 netconsole 见序号变了就重读设置、清掉缓存的对端 MAC，
+ * 每次 ARP 都写的话，netconsole 输出做完一次 ARP，下一次输出又得 ARP（ARP 等待里 net_loop 的 ctrlc() 还会读走串口上已到的字节）。
+ */
+static void arp_publish_timeout(void)
+{
+	const char *val = simple_itoa(arp_timeout);
+	const char *cur = env_get("arptimeoutms");
+
+	if (!cur || strcmp(cur, val))
+		env_set("arptimeoutms", val);
+}
+
 void arp_request(void)
 {
 	if (arp_wait_try == 1)
-		env_set_ulong("arptimeoutms", arp_timeout);
+		arp_publish_timeout();
 
 	if ((net_arp_wait_packet_ip.s_addr & net_netmask.s_addr) !=
 	    (net_ip.s_addr & net_netmask.s_addr)) {
