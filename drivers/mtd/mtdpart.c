@@ -238,10 +238,12 @@ int mtd_parse_partitions(struct mtd_info *parent, const char **_mtdparts,
 
 		if (parts[idx].offset == MTD_OFFSET_NOT_SPECIFIED)
 			parts[idx].offset = cur_off;
-		cur_off += parts[idx].size;
 
 		if (parts[idx].size == MTD_SIZE_REMAINING)
 			parts[idx].size = parent->size - parts[idx].offset;
+
+		/* 没写起点的分区接在前一个分区的末尾之后，前一个分区写了 @起点时也一样（同 Linux 的 cmdlinepart 与 cmd/mtdparts.c 的 mtdparts 命令） */
+		cur_off = parts[idx].offset + parts[idx].size;
 
 		sz = parts[idx].size;
 		if (sz < parent->writesize || do_div(sz, parent->writesize)) {
