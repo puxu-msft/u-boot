@@ -71,5 +71,6 @@ U_BOOT_DRIVER(xhci_generic) = {
 	.ops	= &xhci_usb_ops,
 	.plat_auto	= sizeof(struct generic_xhci_plat),
 	.priv_auto	= sizeof(struct generic_xhci),
-	.flags	= DM_FLAG_ALLOC_PRIV_DMA,
+	/* 引导操作系统前（bootm_final 的 dm_remove_devices_active）经 .remove 复位控制器，同 xhci-pci：免得控制器带着 U-Boot 的环继续运行，往已交给操作系统的内存里写事件 */
+	.flags	= DM_FLAG_ALLOC_PRIV_DMA | DM_FLAG_OS_PREPARE,
 };
