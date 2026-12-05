@@ -136,13 +136,24 @@ uintptr_t zx279133_topcrm_base(void)
 }
 
 /*
- * 重定位之后、`usb start` 之前打开 xHCI 的三个时钟门控（TOPCRM+0x3c 读改写，只置 ZX279133_TOPCRM_USB_GATES 这三位）：U-Boot 的 xhci-generic 不取时钟。原厂提示符接力进来时三位已经开着（2026-12-05 自研 U-Boot 提示符下读到 0x73），这里照样写一次，不依赖上一级。控制 DT 里没有启用的 xHCI 时不碰。
+ * 重定位之后、`usb start` 之前打开 xHCI 的三个时钟门控（TOPCRM+0x3c 读改写，只置 ZX279133_TOPCRM_USB_GATES 这三位）：U-Boot 的 xhci-generic 不取时钟。原厂提示符接力进来时三位已经开着（2026-12-05 自研 U-Boot 提示符下读到 0x73），这里照样写一次，不依赖上一级。控制 DT 里没有启用（status 为 okay 或没写）的 xHCI 时不碰。
  */
+static bool zx279133_xhci_enabled(void)
+{
+	ofnode node;
+
+	for (node = ofnode_by_compatible(ofnode_null(), "zte,zx279133-xhci"); ofnode_valid(node);
+	     node = ofnode_by_compatible(node, "zte,zx279133-xhci"))
+		if (ofnode_is_enabled(node))
+			return true;
+	return false;
+}
+
 int arch_misc_init(void)
 {
 	uintptr_t topcrm = zx279133_topcrm_base();
 
-	if (topcrm && ofnode_valid(ofnode_by_compatible(ofnode_null(), "zte,zx279133-xhci")))
+	if (topcrm && zx279133_xhci_enabled())
 		setbits_le32((void *)(topcrm + ZX279133_TOPCRM_USB_GATE), ZX279133_TOPCRM_USB_GATES);
 	return 0;
 }
