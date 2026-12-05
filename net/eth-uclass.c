@@ -283,16 +283,18 @@ U_BOOT_ENV_CALLBACK(ethaddr, on_ethaddr);
 
 int eth_start_udev(struct udevice *dev)
 {
-	struct eth_device_priv *priv = dev_get_uclass_priv(dev);
+	struct eth_device_priv *priv;
 	int ret;
 
-	if (priv->running)
-		return 0;
-
+	/* 先核设备是否活动、再取 uclass priv：设备被 remove 过（bootm_final 移除活动 DMA 的设备）之后它的 uclass priv 已释放、是 NULL，而 eth 层的 current 仍指着它 */
 	if (!device_active(dev)) {
 		eth_errno = -EINVAL;
 		return -EINVAL;
 	}
+
+	priv = dev_get_uclass_priv(dev);
+	if (priv->running)
+		return 0;
 
 	ret = eth_get_ops(dev)->start(dev);
 	if (ret < 0)
