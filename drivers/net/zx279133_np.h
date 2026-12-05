@@ -40,9 +40,12 @@ struct zx279133_np {
 	u8 tx_port;			/* 0x24 发包描述符的出口号（原厂全局 U+0x94326，缺省 4） */
 	u32 chip;			/* 芯片 ID（0x10e00280） */
 	u32 tx_wr;			/* 发包环 0 的写指针（原厂 U+0xc4a90） */
+	u16 tx_sent;			/* 敲进门铃的帧数（低 16 位），与 IDM+0x84 的发送完成数比，复用发包缓冲前判还有几帧没发完 */
+	bool tx_stalled;		/* 上一次发包因积压满 512 帧被拒：积压不减就直接拒，不再等、不再打印 */
 	u32 norm_wr, jumbo_wr;		/* 两个空闲环的写指针（原厂 U+0xc4ad0、U+0xc4a78） */
 	u16 rx_rd[ZX279133_NP_RX_RINGS];
-	int pend_ring;			/* 已交给网络层、等 zx279133_np_rx_free() 的帧：所在收包环，-1 表示没有 */
+	u16 rx_unreleased[ZX279133_NP_RX_RINGS];	/* 已取走、还没写进 IDM+0x88 释放的描述符数（释放寄存器忙时攒着，下一次一并释放） */
+	int pend_ring;			/* 已交给网络层、等 zx279133_np_recv_free() 的帧：所在收包环，-1 表示没有 */
 	u32 pend_buf;
 	bool pend_jumbo;
 	int port_status[ZX279133_NP_PORTS];	/* 逐口处理缓存的 PHY 状态（原厂 U+0xc4ae0，初值 -2） */
