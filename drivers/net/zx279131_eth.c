@@ -28,6 +28,7 @@
 #include <net.h>
 #include <stdio.h>
 #include <time.h>
+#include <vsprintf.h>
 #include <asm/io.h>
 #include <dm/device_compat.h>
 #include <dm/ofnode.h>
@@ -529,16 +530,29 @@ static int zx_ports_update(struct udevice *dev, struct zx279131_eth_priv *priv, 
 }
 
 /*
+ * 把链路等待的毫秒数写进 ethlinkwaitms，与现值逐字相同时不写：env_set() 每次都让环境序号加一，netconsole 见序号变了就重读设置、清掉缓存的对端 MAC，每次 start 都写的话，每条非 NETCONS 的网络命令（按需 start 网卡）之后 nc 的下一个输出都要先 ARP；这里去掉的只是本驱动多余的写，成功的 tftp、dhcp 自己也写环境（cmd/net.c 的 netboot_update_env() 等），之后照旧要 ARP。写法同 net/arp.c 的 arp_publish_timeout()。
+ * 没有轮询过（第一遍就有链路、或不要求链路）时调用方给 0，不给这一遍逐口处理的用时：这一遍的用时随 start 的种类变，给它的话相邻两次 start 的值多半不同，“相同时不写”挡不住——有链路的口要按速率与双工配置时（PP 初始化后的第一次 start、口的模式变了）含单口复位脉冲 400 µs、就绪位按 1 ms 的轮询与放行前的 1 ms，真机读到 5–6 ms（captures/20261205-uboot-onsite 下 0051 首版及之前各轮的 net.ping；docs/09 §6 U12），口已配过、模式没变的 start 只有四口的 MDIO 读写，不到 1 ms（docs/09 §4.7）。等满过、还没见到链路的后续 start 不调它（见 zx279131_eth_wait_link()）。
+ */
+static void zx_publish_link_wait(ulong ms)
+{
+	const char *val = simple_itoa(ms);
+	const char *cur = env_get("ethlinkwaitms");
+
+	if (!cur || strcmp(cur, val))
+		env_set("ethlinkwaitms", val);
+}
+
+/*
  * 链路等待，按内容取自 GS2107 的 airoha_eth（en751221_wait_link，devices/openwrt/cmcc-gs2107 的 local/0047 一族），只保留“必须有链路”模式；原厂不等链路，开机后马上 ping 时第一次 eth_init 链路还没起来、不开口，第一次 ping 因此落空；pon_reset 与 GEPHY 的 IDO 重写都不打断已建立的链路（真机实测，docs/09 §8.4.1 B 组与 §6 U3）。
- * 先照原厂对四个口各做一遍逐口处理。环境变量 ethlinkrequired 为真（y、1、t）时，没有一个口有链路就每 ZX_LINK_POLL_MS 毫秒再做一遍，直到某个口起来，上限 phy_aneg_timeout（缺省 CONFIG_PHY_ANEG_TIMEOUT），Ctrl-C 可中断（返回 -EINTR，同 net_loop 自己被打断时）；到上限仍没有链路就返回 -ENOLINK，start 失败、tftpboot 立即失败（eth_init 把 start 的错误码交回 net_loop），网络启动探测据此跳过网络一级。等满上限超时过一次之后、看到任一口有链路之前，后续 start 只做一遍、不再等满（netconsole 的输出每次都可能 start 一次）；Ctrl-C 打断的那次不记；PP 重新初始化时这个记忆清掉。不设 ethlinkrequired 时与原厂相同，只做一遍、不等。
- * 每次的等待毫秒数写进运行期变量 ethlinkwaitms（只在内存里），供网络取到的启动脚本打出来。
+ * 先照原厂对四个口各做一遍逐口处理。环境变量 ethlinkrequired 为真（y、1、t）时，没有一个口有链路就每 ZX_LINK_POLL_MS 毫秒再做一遍，直到某个口起来，上限 phy_aneg_timeout（缺省 CONFIG_PHY_ANEG_TIMEOUT），Ctrl-C 可中断（返回 -EINTR，同 net_loop 自己被打断时）；到上限仍没有链路就返回 -ENOLINK，start 失败、tftpboot 立即失败（eth_init 把 start 的错误码交回 net_loop），网络启动探测据此跳过网络一级。等满上限超时过一次之后、看到任一口有链路之前，后续 start 只做一遍、不再等满（stdout 或 stdin 含 nc 时，start 返回 -ENOLINK 之后网卡不在 active，每个输出经 nc_send_packet()、每次输入轮询经 nc_stdio_tstc() 的 net_loop(NETCONS)，都由 eth_init() 再进一次 start；提示符下每轮查键、命令里每次 ctrlc() 都是一次输入轮询，没有这个记忆的话每次都要等满上限。start 期间的打印不会这样重入：eth_init() 在 in_init_halt 置着时返回 -EBUSY，上游 ef9d4da6c92）；Ctrl-C 打断的那次不记；PP 重新初始化时这个记忆清掉。不设 ethlinkrequired 时与原厂相同，只做一遍、不等。
+ * 判过链路的 start 把为等链路花的毫秒数（从进 start 的链路处理起算，轮询过才算，第一遍就有链路、不必等时是 0）写进运行期变量 ethlinkwaitms（只在内存里），供网络取到的启动脚本打出来；与现值相同时不写，见 zx_publish_link_wait()。等满过、还没见到链路时后续 start 只做一遍就返回，不改它，读到的仍是那次等满的用时。
  */
 static int zx279131_eth_wait_link(struct udevice *dev, struct zx279131_eth_priv *priv)
 {
 	bool required = env_get_yesno("ethlinkrequired") == 1;
 	ulong timeout = env_get_ulong("phy_aneg_timeout", 10, CONFIG_PHY_ANEG_TIMEOUT);
 	ulong start = get_timer(0), elapsed;
-	bool interrupted = false;
+	bool interrupted = false, polled = false;
 	u32 up;
 	int ret;
 
@@ -557,9 +571,12 @@ static int zx279131_eth_wait_link(struct udevice *dev, struct zx279131_eth_priv 
 			break;
 		}
 		mdelay(ZX_LINK_POLL_MS);
+		polled = true;
 	}
 	elapsed = get_timer(start);
-	env_set_ulong("ethlinkwaitms", elapsed);
+	if (!up && required && priv->link_required_timedout)
+		return -ENOLINK;	/* 等满过、还没见到链路：上次已报过，这次只做了一遍、没有判出新的等待，ethlinkwaitms 不改 */
+	zx_publish_link_wait(polled ? elapsed : 0);
 	if (up || !required)
 		return 0;
 	if (interrupted) {
@@ -567,8 +584,7 @@ static int zx279131_eth_wait_link(struct udevice *dev, struct zx279131_eth_priv 
 		printf("%s: no link on any port after %lu ms (interrupted)\n", dev->name, elapsed);
 		return -EINTR;
 	}
-	if (!priv->link_required_timedout)
-		printf("%s: no link on any port after %lu ms\n", dev->name, elapsed);
+	printf("%s: no link on any port after %lu ms\n", dev->name, elapsed);
 	priv->link_required_timedout = true;
 	return -ENOLINK;
 }
