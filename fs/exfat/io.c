@@ -411,7 +411,8 @@ struct exfat_dev* exfat_open(const char* spec, enum exfat_mode mode)
 		exfat_error("failed to allocate memory for device structure");
 		return NULL;
 	}
-	dev->mode = EXFAT_MODE_RW;
+	/* 只读挂载（exfat_fs_probe）要的是 EXFAT_MODE_RO；ANY 按读写 */
+	dev->mode = mode == EXFAT_MODE_RO ? EXFAT_MODE_RO : EXFAT_MODE_RW;
 	dev->size = ctxt.cur_part_info.size * ctxt.cur_part_info.blksz;
 	dev->ctxt = &ctxt;
 
@@ -606,6 +607,19 @@ struct exfat_dir_stream {
 	int offset;
 };
 
+/*
+ * 先按只读挂载，改动盘的四个入口（exfat_fs_write、exfat_fs_unlink、exfat_fs_mkdir、exfat_fs_rename）动手前再按读写重新挂载。
+ * 只读挂载下 load、ls、size、exists、fstype 不写盘：exfat_generic_pread 不更新访问时间，卸载时 finalize_super_block 不回写超级块。
+ * 一律按读写挂载时，每读一个文件都要回写它的目录项（访问时间）与超级块：盘被写保护（如读卡器上锁住的 TF 卡）时读文件本身就失败，每次从 U 盘启动也都在写盘。
+ */
+static int exfat_fs_remount_rw(void)
+{
+	if (!ctxt.ef.ro)
+		return 0;
+	exfat_unmount(&ctxt.ef);
+	return exfat_mount(&ctxt.ef, NULL, "");
+}
+
 int exfat_fs_probe(struct blk_desc *fs_dev_desc,
 		struct disk_partition *fs_partition)
 {
@@ -614,7 +628,7 @@ int exfat_fs_probe(struct blk_desc *fs_dev_desc,
 	ctxt.cur_dev = fs_dev_desc;
 	ctxt.cur_part_info = *fs_partition;
 
-	ret = exfat_mount(&ctxt.ef, NULL, "");
+	ret = exfat_mount(&ctxt.ef, NULL, "ro");
 	if (ret)
 		goto error;
 
@@ -935,6 +949,10 @@ int exfat_fs_unlink(const char *filename)
 	struct exfat_node* node;
 	int err;
 
+	err = exfat_fs_remount_rw();
+	if (err)
+		return err;
+
 	err = exfat_lookup_realpath(&ctxt.ef, &node, filename);
 	if (err) {
 		printf("%s: doesn't exist (%d)\n", filename, err);
@@ -962,8 +980,14 @@ exit:
 
 int exfat_fs_mkdir(const char *dirname)
 {
+	int err;
+
 	if (!strcmp(dirname, ".") || !strcmp(dirname, ".."))
 		return -EINVAL;
+
+	err = exfat_fs_remount_rw();
+	if (err)
+		return err;
 
 	return exfat_mkdir(&ctxt.ef, dirname);
 }
@@ -974,6 +998,10 @@ int exfat_fs_write(const char *filename, void *buf, loff_t offset,
 	struct exfat_node* node;
 	ssize_t sz;
 	int err;
+
+	err = exfat_fs_remount_rw();
+	if (err)
+		return err;
 
 	/*
 	 * Ignore -EEXIST error here, if the file exists,
@@ -1018,12 +1046,20 @@ exit:
 
 int exfat_fs_rename(const char *old_path, const char *new_path)
 {
+	int err;
+
+	err = exfat_fs_remount_rw();
+	if (err)
+		return err;
+
 	return exfat_rename(&ctxt.ef, old_path, new_path);
 }
 
 void exfat_fs_close(void)
 {
-	exfat_unmount(&ctxt.ef);
+	/* 按读写重新挂载失败时 exfat_mount 已经释放干净（ef.dev 为 NULL），不再卸载 */
+	if (ctxt.ef.dev)
+		exfat_unmount(&ctxt.ef);
 	ctxt.cur_dev = NULL;
 }
 #endif	/* __U_BOOT__ */
