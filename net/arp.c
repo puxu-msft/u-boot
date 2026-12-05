@@ -25,10 +25,11 @@ int		arp_wait_tx_packet_size;
 ulong		arp_wait_timer_start;
 int		arp_wait_try;
 /*
- * 本次网络命令的 ARP 重发间隔（毫秒）：环境变量 arptimeout 显式给值时用它（1–60000 的十进制数），没给时用 CONFIG_ARP_TIMEOUT；
- * 每次 net_loop 开始时由 arp_timeout_from_env 读一遍，值不合法时这次网络命令直接失败、不进重试；生效值在每次 ARP 等待开始时写进运行期变量 arptimeoutms（只在内存里），供启动脚本回显。
+ * 本次网络命令的 ARP 重发间隔（毫秒）与放弃门槛：环境变量 arptimeout（1–60000）、arpretrycount（1–99999）显式给值时用它们，没给时用 CONFIG_ARP_TIMEOUT、CONFIG_NET_RETRY_COUNT；
+ * 每次 net_loop 开始时由 arp_params_from_env 读一遍，值不合法时这次网络命令直接失败、不进重试；间隔的生效值在每次 ARP 等待开始时写进运行期变量 arptimeoutms（只在内存里），供启动脚本回显。
  */
 static ulong	arp_timeout = CONFIG_ARP_TIMEOUT;
+static ulong	arp_retry_count = CONFIG_NET_RETRY_COUNT;
 uchar	       *arp_tx_packet; /* THE ARP transmit packet */
 static uchar	arp_tx_packet_buf[PKTSIZE_ALIGN + PKTALIGN];
 
@@ -73,27 +74,34 @@ void arp_raw_request(struct in_addr source_ip, const uchar *target_ethaddr,
 	net_send_packet(arp_tx_packet, eth_hdr_size + ARP_HDR_SIZE);
 }
 
-int arp_timeout_from_env(void)
+/* 读十进制的环境变量 name 到 *out：没设时取 def；设了就只认十进制数字（不认 0x 前缀、正负号、空白与单位），最多 5 位（免得长数字回绕），取值在 [min, max] 之外时报错、返回 -EINVAL，不悄悄换成缺省值 */
+static int arp_env_ulong(const char *name, const char *what, ulong min, ulong max, ulong def, ulong *out)
 {
-	const char *s = env_get("arptimeout");
+	const char *s = env_get(name);
 	ulong v = 0;
 	int n = 0;
 
 	if (!s) {
-		arp_timeout = CONFIG_ARP_TIMEOUT;
+		*out = def;
 		return 0;
 	}
-	/* 只认十进制数字（不认 0x 前缀、正负号、空白与单位），最多 5 位，免得长数字回绕 */
 	for (; s[n] >= '0' && s[n] <= '9' && n < 5; n++)
 		v = v * 10 + (s[n] - '0');
-	if (!n || s[n] || v < 1 || v > 60000) {
-		/* 显式给的值不能用：报错、本次网络命令失败，不悄悄换成缺省值 */
-		printf("\narptimeout=%s is not a retransmit interval in ms (1..60000); fix it or unset it for the default %d ms\n",
-		       s, CONFIG_ARP_TIMEOUT);
+	if (!n || s[n] || v < min || v > max) {
+		printf("\n%s=%s is not %s (%lu..%lu); fix it or unset it for the default %lu\n", name, s, what, min, max, def);
 		return -EINVAL;
 	}
-	arp_timeout = v;
+	*out = v;
 	return 0;
+}
+
+int arp_params_from_env(void)
+{
+	if (arp_env_ulong("arptimeout", "a retransmit interval in ms", 1, 60000, CONFIG_ARP_TIMEOUT, &arp_timeout))
+		return -EINVAL;
+	/* 门槛 N 时共发 max(1, N − 1) 个请求（见 arp_timeout_check），N ≤ 2 都只发一个；0 没有意义，不收 */
+	return arp_env_ulong("arpretrycount", "an ARP give-up count (max(1, N - 1) requests)", 1, 99999, CONFIG_NET_RETRY_COUNT,
+			     &arp_retry_count);
 }
 
 void arp_request(void)
@@ -130,10 +138,9 @@ int arp_timeout_check(void)
 		arp_wait_try++;
 
 		/*
-		 * 环境变量 arpretrycount 覆盖放弃的门槛，缺省 CONFIG_NET_RETRY_COUNT。arp_wait_try 从 1 起算、每过一个重发间隔（arptimeout，缺省 CONFIG_ARP_TIMEOUT）加 1，到门槛 N 时放弃：共发 N - 1 个请求，约 (N - 1) 个间隔后失败。
+		 * 放弃的门槛 arp_retry_count（环境变量 arpretrycount，缺省 CONFIG_NET_RETRY_COUNT）。arp_wait_try 从 1 起算、每过一个重发间隔（arptimeout，缺省 CONFIG_ARP_TIMEOUT）加 1，到门槛 N 时放弃。第一个请求在进入等待之前就已发出（net.c、ping.c 先置 arp_wait_try = 1 再调 arp_request），第一次超时后 arp_wait_try 是 2，所以共发 max(1, N − 1) 个请求、约 max(1, N − 1) 个间隔后失败，N ≤ 2 都是发一个、过一个间隔就放弃。
 		 */
-		if (arp_wait_try >= env_get_ulong("arpretrycount", 10,
-						  CONFIG_NET_RETRY_COUNT)) {
+		if (arp_wait_try >= arp_retry_count) {
 			puts("\nARP Retry count exceeded; starting again\n");
 			arp_wait_try = 0;
 			net_set_state(NETLOOP_FAIL);
