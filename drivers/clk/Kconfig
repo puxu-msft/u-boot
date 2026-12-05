@@ -257,6 +257,12 @@ config CLK_XLNX_CLKWZRD
 	  set_duty_cycle API, this driver only supports set_rate to modify
 	  the frequency.
 
+config CLK_ZX279131
+	bool "Clock gate driver for the Sanechips ZX279131"
+	depends on CLK && ZX279131
+	help
+	  Gate support for the TOPCRM, LSP0 CRPM and LSP1 CRPM clock controllers of the Sanechips ZX279131 SoC (ZTE ZXHN F7610M). The clock table is generated from the vendor kernel and shared with the Linux driver; only gates are switched, rates are not modelled.
+
 config CLK_ZYNQ
 	bool "Enable clock driver support for Zynq"
 	depends on CLK && ARCH_ZYNQ
