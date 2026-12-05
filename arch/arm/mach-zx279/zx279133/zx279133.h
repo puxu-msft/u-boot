@@ -15,6 +15,9 @@
 
 #define ZX279133_TOPCRM_RESET_GATE	0x208
 #define ZX279133_TOPCRM_RESET_TRIGGER	0x204
+/* USB 时钟门控（原厂运行期 DT 的 top_clk_gate3 @ TOPCRM+0x3c：bit4 usb_pclk、bit5 usb_cci_aclk、bit6 usb_aclk；置 1 为开，同 OpenWrt 的 100-clk-zx279133.patch） */
+#define ZX279133_TOPCRM_USB_GATE	0x3c
+#define ZX279133_TOPCRM_USB_GATES	(BIT(4) | BIT(5) | BIT(6))
 
 static __always_inline void zx279133_topcrm_reset(uintptr_t topcrm)
 {

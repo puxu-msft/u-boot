@@ -136,6 +136,18 @@ uintptr_t zx279133_topcrm_base(void)
 }
 
 /*
+ * 重定位之后、`usb start` 之前打开 xHCI 的三个时钟门控（TOPCRM+0x3c 读改写，只置 ZX279133_TOPCRM_USB_GATES 这三位）：U-Boot 的 xhci-generic 不取时钟。原厂提示符接力进来时三位已经开着（2026-12-05 自研 U-Boot 提示符下读到 0x73），这里照样写一次，不依赖上一级。控制 DT 里没有启用的 xHCI 时不碰。
+ */
+int arch_misc_init(void)
+{
+	uintptr_t topcrm = zx279133_topcrm_base();
+
+	if (topcrm && ofnode_valid(ofnode_by_compatible(ofnode_null(), "zte,zx279133-xhci")))
+		setbits_le32((void *)(topcrm + ZX279133_TOPCRM_USB_GATE), ZX279133_TOPCRM_USB_GATES);
+	return 0;
+}
+
+/*
  * Linux 的 arm64 启动协议（Documentation/arch/arm64/booting.rst）要求进内核时 PSTATE.DAIF 全部屏蔽。start.S 在入口放开了 SError（daifclr #4）；EL1、EL2 入口时 U-Boot 原地跳进内核、不经 SPSR 重设，这里补上。cleanup_before_linux() 一开头调它。
  */
 void board_cleanup_before_linux(void)
