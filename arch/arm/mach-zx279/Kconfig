@@ -35,8 +35,12 @@ config ZX279131
 
 config ZX279133
 	bool
+	select ARMV8_SET_SMPEN
+	select ARCH_MISC_INIT
 	help
 	  The Sanechips ZX279133 SoC: selected by the boards built on it, builds the SoC code in arch/arm/mach-zx279/zx279133/.
+
+	  SMPEN is set explicitly at EL3 instead of being inherited, as on the ZX279131: the on-chip mask ROM sets CPUECTLR_EL1.SMPEN on every core right after reset, and neither the vendor U-Boot plaintext nor the 32 KiB mask ROM writes CPUECTLR_EL1 elsewhere, so a different first stage would leave it at its reset value 0. The system counter runs at 25 MHz (the vendor U-Boot _start writes CNTFRQ_EL0 = 25000000), hence the COUNTER_FREQUENCY default in arch/arm/Kconfig.
 
 config SYS_VENDOR
 	default "zte" if TARGET_ZTE_F7610M

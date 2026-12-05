@@ -1,5 +1,5 @@
 # 中兴 ZXHN F7615MV3（中兴微 ZX279133）：U-Boot 作为 payload，在原厂 U-Boot 提示符下经 standalone 接力载入 RAM，从映像头进入。
-# 内存加载通道约定（权威描述与载入区避让窗口见 devices/openwrt/zte-f7615mv3/tools/u-boot/README.md）：载入基址 0x88000000（2 MiB 对齐），映像头 text_offset 0x80000，入口 = 0x88080000 = CONFIG_TEXT_BASE；映像位置无关（POSITION_INDEPENDENT）、初始栈相对 BSS（INIT_SP_RELATIVE，+0x80000），映像头的 image_size 已含这块，所以载到 4 KiB 对齐、且不压住自己重定位去处与原厂在用内存的地址都能跑；入口时 MMU 关、DDR 已由原厂初始化，不训练 DDR；整机复位由 reset_cpu/PSCI 的 TOPCRM+0x208/+0x204 序列负责（真机已验，设备 docs/08 §9–§10）。CNTFRQ_EL0 由 start.S 按 CONFIG_COUNTER_FREQUENCY 写成 25 MHz，与原厂 U-Boot _start 相同（设备 docs/09-SECONDARY-CPU-PSCI.md §2.2）。
+# 内存加载通道约定（权威描述与载入区避让窗口见 devices/openwrt/zte-f7615mv3/tools/u-boot/README.md）：载入基址 0x88000000（2 MiB 对齐），映像头 text_offset 0x80000，入口 = 0x88080000 = CONFIG_TEXT_BASE；映像位置无关（POSITION_INDEPENDENT）、初始栈相对 BSS（INIT_SP_RELATIVE，+0x80000），映像头的 image_size 已含这块，所以载到 4 KiB 对齐、且不压住自己重定位去处与原厂在用内存的地址都能跑；入口时 MMU 关、DDR 已由原厂初始化，不训练 DDR；整机复位由 reset_cpu/PSCI 的 TOPCRM+0x208/+0x204 序列负责（真机已验，设备 docs/08 §9–§10）。CNTFRQ_EL0 由 start.S 按 CONFIG_COUNTER_FREQUENCY 写成 25 MHz（ZX279133 的芯片缺省，arch/arm/Kconfig），与原厂 U-Boot _start 相同（设备 docs/09-SECONDARY-CPU-PSCI.md §2.2）。U 盘一级：xHCI（generic-xhci）、U 盘、FAT（含长文件名）、ext4、exFAT 只读用，引导顺序见 board/zte/f7615mv3/f7615mv3.env。
 CONFIG_ARM=y
 CONFIG_ARCH_ZX279=y
 CONFIG_TARGET_ZTE_F7615MV3=y
@@ -17,7 +17,6 @@ CONFIG_BUILD_TARGET="u-boot.bin"
 CONFIG_DEBUG_UART=y
 CONFIG_FIT=y
 CONFIG_ARMV8_PSCI_NR_CPUS=2
-CONFIG_COUNTER_FREQUENCY=25000000
 # CONFIG_PSCI_RESET is not set
 CONFIG_BOOTDELAY=10
 CONFIG_SYS_PBSIZE=1049
@@ -31,6 +30,23 @@ CONFIG_CMD_MTD_NAND_WRITE_TEST=n
 CONFIG_CMD_MTDPARTS=y
 CONFIG_CMD_LOG=y
 CONFIG_CMD_WDT=y
+CONFIG_CMD_USB=y
+CONFIG_CMD_PART=y
+CONFIG_CMD_FAT=y
+CONFIG_CMD_EXT4=y
+CONFIG_CMD_FS_GENERIC=y
+CONFIG_CMD_HASH=y
+CONFIG_HASH_VERIFY=y
+CONFIG_SUPPORT_RAW_INITRD=y
+CONFIG_DOS_PARTITION=y
+CONFIG_EFI_PARTITION=y
+CONFIG_FS_FAT=y
+CONFIG_FS_EXT4=y
+CONFIG_FS_EXFAT=y
+CONFIG_USB=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_GENERIC=y
+CONFIG_USB_STORAGE=y
 CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG=y
 CONFIG_NO_NET=y
 # CONFIG_MMC is not set

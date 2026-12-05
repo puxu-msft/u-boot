@@ -112,5 +112,21 @@
 			timeout-sec = <16>;
 			rst-mask = <&topcrm 0x208 0x20 1>;
 		};
+
+		/*
+		 * 两个 xHCI 照原厂运行期 DT（runtime-dts 的 usb3@15008000、usb3@15010000：generic-xhci，dma-coherent）与组主分支 OpenWrt 的 zx279133.dtsi；面板 USB 口在 0x15010000 下（原厂与我们的内核都报总线 3-1）。
+		 * 时钟门控 TOPCRM+0x3c 的 bit4（usb_pclk）、bit5（usb_cci_aclk）、bit6（usb_aclk）由板级 board_init 打开（zx279133.h 的 ZX279133_TOPCRM_USB_GATES）：U-Boot 的 xhci-generic 不取时钟，原厂提示符接力进来时三位已经开着（2026-12-05 读数 0x73）。原厂 DT 与 OpenWrt 都不给复位与 PHY，没有要做的初始化。
+		 */
+		usb0: usb@15008000 {
+			compatible = "zte,zx279133-xhci", "generic-xhci";
+			reg = <0x0 0x15008000 0x0 0x4000>;
+			dma-coherent;
+		};
+
+		usb1: usb@15010000 {
+			compatible = "zte,zx279133-xhci", "generic-xhci";
+			reg = <0x0 0x15010000 0x0 0x4000>;
+			dma-coherent;
+		};
 	};
 };
