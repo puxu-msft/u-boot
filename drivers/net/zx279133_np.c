@@ -78,6 +78,7 @@ static_assert(offsetof(struct zx279133_np, tx_port) == 0x24);
 #define ZX_IDM_RX_BASE		0x008
 #define ZX_IDM_DEPTH		0x00c
 #define ZX_IDM_TX_DOORBELL	0x080
+#define ZX_IDM_TX_DONE		0x084	/* 低 16 位：环 0 的累计发送完成数（推断：真机 TFTP 之后它与 SMAC1 发包计数同为 0x384d，docs/11 §7.3；本仓 Linux 驱动 zx279133_idm_tx_done_reg() 同此地址） */
 #define ZX_IDM_RX_RELEASE	0x088
 #define ZX_IDM_RX_COUNT(i)	(0x0c4 + 4 * (i))	/* 高 16 位收包环 2i+1、低 16 位收包环 2i 的待收数 */
 #define ZX_IDM_BP_REFILL	0x100
@@ -116,7 +117,8 @@ static_assert(offsetof(struct zx279133_np, tx_port) == 0x24);
 #define ZX_QMG_POLLS		400	/* U+0x291bc，每次 udelay(10) */
 #define ZX_SPA_POLLS		20	/* U+0x254ac、U+0x254e4 */
 #define ZX_PPU_POLLS		20	/* U+0x28d9c、U+0x28e00、U+0x28d2c */
-#define ZX_RELEASE_POLLS	19	/* U+0x24940：计数 20、先减后判，至多读 19 次 */
+#define ZX_RELEASE_POLL_US	1000	/* 释放寄存器忙时每 1 µs 读一次的上限；原厂 U+0x24940 只读 19 次、仍忙就不写（这里不丢：攒着下次一并释放） */
+#define ZX_TX_DONE_WAIT_US	100000	/* 复用发包缓冲前等发送完成的上限 */
 #define ZX_SOPC_POLLS		1000	/* 每次 1 ms；原厂 U+0x25fcc 无上限 */
 #define ZX_GLOBAL_INIT_US	40000	/* Linux zx279133_np_reset_prepare() 的 40 ms */
 #define ZX_AXI_IDLE_POLLS	10	/* 每次 10 ms，同 Linux zx279133_idm_wait_axi_idle() 的口径 */
@@ -506,7 +508,11 @@ static void zx_idm_init(struct zx279133_np *np, const u8 *mac)
 	writel(np->dma + ZX279133_NP_TX_RINGS, idm + ZX_IDM_TX_BASE);
 	writel(np->dma + ZX279133_NP_RX_RING_BASE, idm + ZX_IDM_RX_BASE);
 	np->tx_wr = 0;
+	/* 起点取硬件现值：复位清零它（2026-12-05 22:28 真机：原厂先发过 2 帧，复位之后 IDM+0x84 比 SMAC1 的发包数恒少 2，docs/11 §7.3） */
+	np->tx_sent = readl(idm + ZX_IDM_TX_DONE) & 0xffff;
+	np->tx_stalled = false;
 	memset(np->rx_rd, 0, sizeof(np->rx_rd));
+	memset(np->rx_unreleased, 0, sizeof(np->rx_unreleased));
 	np->pend_ring = -1;
 	zx279133_np_write_mac(np, mac);				/* U+0x252f0 */
 }
@@ -638,10 +644,36 @@ int zx279133_np_send(struct zx279133_np *np, const void *packet, int length)
 {
 	u32 *desc = (u32 *)(np->dma + ZX279133_NP_TX_RINGS) + np->tx_wr * 8;
 	ulong buf = np->dma + ZX279133_NP_TX_BUFS + (np->tx_wr % ZX_TX_BUFS) * ZX279133_NP_BUF_STRIDE;
-	int i;
+	u32 done, pending;
+	int i, us;
 
 	if (length <= 0 || length > ZX279133_NP_BUF_STRIDE - ZX_TX_FRAME_OFFSET)
 		return -EMSGSIZE;
+	/*
+	 * 这块缓冲上一次（512 帧之前）放进的帧要已发完才能改写：原厂不等（它所有描述符都指同一块缓冲）；积压只在没有链路、口关着还在发时才会到 512。
+	 * 积压超过 512（含完成数跑到发出数前面）不可能由本驱动造成，是计数与软件对不上：报一次并按硬件现值重新对齐，不当成积压永远拒发。
+	 */
+	for (us = 0;; us += 10) {
+		done = readl(zx_idm(np) + ZX_IDM_TX_DONE) & 0xffff;
+		pending = (u16)(np->tx_sent - done);
+		if (pending > ZX_TX_BUFS) {
+			printf("zx279133-np: tx count mismatch (sent %u, done %u), resynced\n", np->tx_sent, done);
+			np->tx_sent = done;
+			pending = 0;
+		}
+		if (pending < ZX_TX_BUFS) {
+			np->tx_stalled = false;
+			break;
+		}
+		if (np->tx_stalled)
+			return -EAGAIN;		/* 上次已等满并报过，积压没减：不再等 */
+		if (us >= ZX_TX_DONE_WAIT_US) {
+			printf("zx279133-np: %u frames still not sent, send refused\n", pending);
+			np->tx_stalled = true;
+			return -EAGAIN;
+		}
+		udelay(10);
+	}
 	np->tx_wr = (np->tx_wr + 1) % ZX_TX_DEPTH;
 	memcpy((void *)(buf + ZX_TX_FRAME_OFFSET), packet, length);
 	if (!(np->flags & ZX279133_NP_COHERENT))
@@ -654,6 +686,7 @@ int zx279133_np_send(struct zx279133_np *np, const void *packet, int length)
 		writel(0, &desc[i]);
 	dsb();								/* U+0x248ec */
 	writel(1 << 17, zx_idm(np) + ZX_IDM_TX_DOORBELL);		/* U+0x24918 */
+	np->tx_sent++;
 	return 0;
 }
 
@@ -670,9 +703,10 @@ int zx279133_np_recv(struct zx279133_np *np, uchar **packetp)
 	for (i = ZX279133_NP_RX_RINGS / 2 - 1; i >= 0; i--) {
 		count = readl(zx_idm(np) + ZX_IDM_RX_COUNT(i));
 		for (half = 1; half >= 0; half--) {
-			if (!(half ? count >> 16 : count & 0xffff))
-				continue;
 			ring = 2 * i + half;
+			/* 待收数含已取走、因释放寄存器忙还没释放的那几项，扣掉它们才是硬件新写的 */
+			if ((half ? count >> 16 : count & 0xffff) <= np->rx_unreleased[ring])
+				continue;
 			desc = (u32 *)(np->dma + ZX279133_NP_RX_RING_BASE + ring * ZX_RX_RING_SIZE) + np->rx_rd[ring] * 8;
 			np->rx_rd[ring] = (np->rx_rd[ring] + 1) % ZX_RX_RING_DEPTH;
 			buf = readl(&desc[0]);
@@ -686,8 +720,8 @@ int zx279133_np_recv(struct zx279133_np *np, uchar **packetp)
 			if (buf < lo || buf >= hi || (buf - lo) % (jumbo ? ZX279133_NP_JUMBO_STRIDE : ZX279133_NP_BUF_STRIDE) ||
 			    len > (jumbo ? ZX279133_NP_JUMBO_STRIDE : ZX279133_NP_BUF_STRIDE) - ZX_RX_FRAME_OFFSET) {
 				printf("zx279133-np: ring %d descriptor: buffer %#x length %u, dropped\n", ring, buf, len);
-				if (buf < lo || buf >= hi)
-					np->pend_buf = 0;	/* 不是我们的缓冲：只释放描述符，不写回空闲环 */
+				if (buf < lo || buf >= hi || (buf - lo) % (jumbo ? ZX279133_NP_JUMBO_STRIDE : ZX279133_NP_BUF_STRIDE))
+					np->pend_buf = 0;	/* 不是我们的某一块缓冲（区外或没对齐到块）：只释放描述符，不写回空闲环、不交还额度 */
 				zx279133_np_recv_free(np);
 				return -EAGAIN;
 			}
@@ -714,15 +748,21 @@ void zx279133_np_recv_free(struct zx279133_np *np)
 			flush_dcache_range(np->pend_buf, np->pend_buf + (np->pend_jumbo ? ZX279133_NP_JUMBO_STRIDE : ZX279133_NP_BUF_STRIDE));
 		zx_free_ring_put(np, np->pend_jumbo, np->pend_buf);
 	}
-	/* 释放描述符（原厂 U+0x2493c）：等 +0x88 的 bit31 清，至多读 19 次；仍忙就报出、不写（同原厂） */
-	for (i = 0; i < ZX_RELEASE_POLLS; i++) {
-		if (!(readl(idm + ZX_IDM_RX_RELEASE) & BIT(31))) {
-			writel(ring << 12 | 1, idm + ZX_IDM_RX_RELEASE);
-			break;
+	/*
+	 * 释放描述符（原厂 U+0x2493c）：等 +0x88 的 bit31 清再写（环号 << 12）| 个数。原厂读 19 次仍忙就不写，这一项从此不再释放，软件与硬件的环位置就错开了；这里把没释放的数按环攒着，
+	 * 同一环下一次释放时连同它一并释放，取帧时也把它从待收数里扣掉（zx279133_np_recv()），忙的等待按时间设上限。
+	 */
+	np->rx_unreleased[ring]++;
+	for (i = 0; readl(idm + ZX_IDM_RX_RELEASE) & BIT(31); i++) {
+		if (i >= ZX_RELEASE_POLL_US) {
+			printf("zx279133-np: idm hw still recycling busy (ring %d, %u descriptors held for the next release)\n", ring, np->rx_unreleased[ring]);
+			goto refill;
 		}
+		udelay(1);
 	}
-	if (i == ZX_RELEASE_POLLS)
-		printf("zx279133-np: idm hw still recycling busy (ring %d)\n", ring);
+	writel(ring << 12 | np->rx_unreleased[ring], idm + ZX_IDM_RX_RELEASE);
+	np->rx_unreleased[ring] = 0;
+refill:
 	if (np->pend_buf)
 		writel(np->pend_jumbo ? 1 << 16 : 1, idm + ZX_IDM_BP_REFILL);
 }

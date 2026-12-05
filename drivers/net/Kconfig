@@ -842,6 +842,7 @@ config XILINX_EMACLITE
 config ZX279133_ETH
 	bool "Sanechips/ZTE ZX279133 network processor Ethernet (boot-time path)"
 	depends on ARCH_ZX279
+	select DM_DEVICE_REMOVE
 	select PHYLIB
 	select DM_MDIO
 	select MDIO_ZX279
