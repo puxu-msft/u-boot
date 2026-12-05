@@ -12,6 +12,7 @@
 #include <log.h>
 #include <net.h>
 #include <vsprintf.h>
+#include <u-boot/schedule.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
 
@@ -282,4 +283,27 @@ void arp_receive(struct ethernet_hdr *et, struct ip_udp_hdr *ip, int len)
 bool arp_is_waiting(void)
 {
 	return !!net_arp_wait_packet_ip.s_addr;
+}
+
+/*
+ * 在 net_loop 之外等一个已由 net_send_ip_packet() 发出的 ARP 请求的应答（netconsole 的输出用）：只收包，最多等一个重发间隔 arp_timeout、且不超过 max_ms，不重发、不调 ctrlc()（不读走控制台输入设备上已到的字节）、不经 net_start_again() 重启网卡；收包之间照常 schedule()。
+ * 应答到时 arp_receive() 填好对端 MAC 并发出等着的包；到时没应答就撤掉这次等待，等着的包丢掉。返回 0 表示包已发出，-ETIMEDOUT 表示没等到。
+ */
+int arp_wait_reply(ulong max_ms)
+{
+	ulong start = get_timer(0);
+	ulong limit = min(arp_timeout, max_ms);
+
+	while (arp_is_waiting()) {
+		if (get_timer(start) > limit) {
+			net_arp_wait_packet_ip.s_addr = 0;
+			arp_wait_tx_packet_size = 0;
+			arp_wait_packet_ethaddr = NULL;
+			return -ETIMEDOUT;
+		}
+		schedule();
+		eth_rx();
+	}
+
+	return 0;
 }

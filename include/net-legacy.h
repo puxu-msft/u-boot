@@ -360,6 +360,10 @@ void net_set_udp_handler(rxhand_f *f);	/* Set UDP RX packet handler */
 rxhand_f *net_get_arp_handler(void);	/* Get ARP RX packet handler */
 void net_set_arp_handler(rxhand_f *f);	/* Set ARP RX packet handler */
 bool arp_is_waiting(void);		/* Waiting for ARP reply? */
+/* 读环境变量 arptimeout、arpretrycount 定下本次网络命令的 ARP 重发间隔与放弃门槛；值不合法时打印原因、返回 -EINVAL */
+int arp_params_from_env(void);
+/* 在 net_loop 之外等已发出的 ARP 请求的应答，最多一个重发间隔、且不超过 max_ms；不读控制台，见 net/arp.c */
+int arp_wait_reply(ulong max_ms);
 void net_set_icmp_handler(rxhand_icmp_f *f); /* Set ICMP RX handler */
 void net_set_timeout_handler(ulong t, thand_f *f);/* Set timeout handler */
 
