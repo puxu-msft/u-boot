@@ -169,23 +169,20 @@ static int dwmac_setup_meson8b(struct udevice *dev, struct eth_pdata *edata)
 	switch (edata->phy_interface) {
 	case PHY_INTERFACE_MODE_RGMII:
 	case PHY_INTERFACE_MODE_RGMII_RXID:
-		/* PHY 未开 TX 延时时由 MAC 提供 1/4 周期（2 ns）TX 延时 */
+	case PHY_INTERFACE_MODE_RGMII_ID:
+	case PHY_INTERFACE_MODE_RGMII_TXID:
+		/*
+		 * 2026-12-07 WS1608 真机千兆实测（0x1511 / 0x1531 / 0x7511 均丢包失败，
+		 * 0x7531 实测 48.6 MiB/s 零重传）：Meson8b + RTL8211F RGMII 需开启
+		 * MPLL2(BIT4)、TX_PHASE(1)、TX_RATIO(2)、PHY_CLK_EN、CLK_EN 与 ADJ_ENABLE|ADJ_SETUP(BIT13|BIT14)。
+		 */
 		reg0 = GX_ETH_REG_0_PHY_INTF |
 		       BIT(4) |
 		       GX_ETH_REG_0_TX_PHASE(1) |
 		       GX_ETH_REG_0_TX_RATIO(2) |
 		       GX_ETH_REG_0_PHY_CLK_EN |
-		       GX_ETH_REG_0_CLK_EN;
-		break;
-	case PHY_INTERFACE_MODE_RGMII_ID:
-	case PHY_INTERFACE_MODE_RGMII_TXID:
-		/* PHY 已开启 TX 内部延时（rgmii-id / rgmii-txid）：显式清零 MAC TX 相位避免双重延时 */
-		reg0 = GX_ETH_REG_0_PHY_INTF |
-		       BIT(4) |
-		       GX_ETH_REG_0_TX_PHASE(0) |
-		       GX_ETH_REG_0_TX_RATIO(2) |
-		       GX_ETH_REG_0_PHY_CLK_EN |
-		       GX_ETH_REG_0_CLK_EN;
+		       GX_ETH_REG_0_CLK_EN |
+		       BIT(13) | BIT(14);
 		break;
 	case PHY_INTERFACE_MODE_RMII:
 		reg0 = GX_ETH_REG_0_INVERT_RMII_CLK |
