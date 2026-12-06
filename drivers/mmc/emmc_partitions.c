@@ -452,8 +452,10 @@ int mmc_device_init (struct mmc *mmc)
         }
     }
 
-    if (ret != 0) { // error happen
-        ret = mmc_write_partition_tbl(mmc, mmc_config_of, pt_fmt); // store mmc partition in tsd/emmc
+    if (ret != 0) {
+        /* 纯内存备份 U-Boot：禁止在首次 mmc_init 时回写分区表覆盖原厂 reserved 区 */
+        printf("RAM backup U-Boot: skip mmc_write_partition_tbl to preserve stock eMMC\n");
+        ret = 0;
     }
 
 	if(pt_fmt){

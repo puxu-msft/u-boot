@@ -39,6 +39,8 @@
  */
 
 #include <common.h>
+#include <asm/arch/io.h>
+#include <asm/plat-cpu.h>
 #include <command.h>
 #include <malloc.h>
 #include <stdio_dev.h>
@@ -709,9 +711,12 @@ void board_init_r (gd_t *id, ulong dest_addr)
     aml_i2c_init();
 #endif
 #if defined(CONFIG_AML_V2_USBTOOL)
-	if(is_tpl_loaded_from_usb())//is uboot loaded from usb or bootable sdcard
-	{
-        aml_v2_usb_producing(0, bd);//would NOT return if 1)boot from usb, 2)boot from sdmmc and fatexist(aml_sdc_burn.ini)
+	if(is_tpl_loaded_from_usb()) {
+		/* 纯内存备份 U-Boot：不自动陷入量产 USB 刷机循环，继续完成板级初始化后进入串口命令行 */
+		#if defined(CONFIG_AML_MESON_8)
+		AML_WATCH_DOG_DISABLE();
+#endif
+		printf("RAM backup U-Boot: USB boot detected, watchdog disabled, continuing to CLI (run 'update' manually if needed)\n");
 	}
 #endif// #if defined(CONFIG_AML_V2_USBTOOL)
 

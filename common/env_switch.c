@@ -45,6 +45,10 @@ int env_init(void)
 
 void env_relocate_spec(void)
 {
+	/* 纯内存备份 U-Boot：不读板载 eMMC env（避免沿用原厂 storeboot 自动改写 env），直接用内置默认环境 */
+	env_name_spec = "None";
+	set_default_env("!RAM backup U-Boot (skip eMMC env)");
+	return;
 #ifdef CONFIG_CMD_NAND
 #ifdef CONFIG_STORE_COMPATIBLE
 	if(device_boot_flag == NAND_BOOT_FLAG) {
@@ -125,6 +129,9 @@ void env_relocate_spec(void)
 
 int saveenv(void)
 {
+	/* 纯内存备份 U-Boot：禁止向板载 eMMC 写入 env */
+	printk("RAM backup U-Boot: saveenv disabled to protect stock eMMC\n");
+	return 1;
 #ifdef CONFIG_CMD_NAND
 #ifdef CONFIG_STORE_COMPATIBLE
 	if(device_boot_flag == NAND_BOOT_FLAG) {

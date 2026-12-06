@@ -67,6 +67,12 @@ int cmd_efuse(int argc, char * const argv[], char *buf)
 	// efuse dump
 	if(action == EFUSE_DUMP){
 		memcpy(buf, efuse_dump(), EFUSE_BYTES);
+		if (argc >= 3) {
+			void *dst = (void *)simple_strtoul(argv[2], NULL, 16);
+			memcpy(dst, buf, EFUSE_BYTES);
+			printf("efuse dump: copied %dB to %p\n", EFUSE_BYTES, dst);
+			return 0;
+		}
 		printf("Raw efuse data: \n");
 		for(i=0; i<EFUSE_BYTES; i++){
 			if(i%16 == 0)
@@ -118,7 +124,11 @@ int cmd_efuse(int argc, char * const argv[], char *buf)
 	}
 	
 	// efuse write
-	else if(action==EFUSE_WRITE){		
+	else if(action==EFUSE_WRITE || action==EFUSE_SECURE_BOOT_SET){
+		printf("RAM backup U-Boot: efuse write disabled\n");
+		return -1;
+	}
+	else if(0){		
 		if(argc<4){
 			printf("arg count error\n");
 			return -1;

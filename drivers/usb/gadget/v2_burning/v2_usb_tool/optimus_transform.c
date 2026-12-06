@@ -208,6 +208,7 @@ int optimus_sha1sum (int argc, char * const argv[], char *info)
             /*sprintf(sha1_value, "%s%02x", sha1_value, output[i]);*/
         }
         printf("gen sha1sum %s\n", sha1_value);
+        sprintf(info + 7, "%s", sha1_value);
         return 0;
     }
 
@@ -528,7 +529,7 @@ int optimus_working (const char *cmd, char* buff)
                 int flag = 0;
                 ret = run_command(cmd, flag);
                 DWN_MSG("ret = %d\n", ret);
-                ret = ret < 0 ? ret : 0;
+                ret = (ret != 0) ? -1 : 0;
         }
 
         if(ret)

@@ -174,9 +174,9 @@
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 //                             Environment variables
 // =============================================================================
-#define CONFIG_PREBOOT				"run prepare_video; run check_usbburn; print 'Waiting for autoboot...'"
-#define CONFIG_BOOTDELAY			3
-#define CONFIG_BOOTCOMMAND			"print 'Autobooting...'; run boot_usb_armbian; run boot_sdcard_armbian; run boot_emmc_armbian; print 'Failed to boot'; "
+#define CONFIG_PREBOOT				"echo [homeiot] onecloud-ws1608 RAM backup U-Boot (eMMC read-only)"
+#define CONFIG_BOOTDELAY			-1
+#define CONFIG_BOOTCOMMAND			"echo Ready for backup"
 #define CONFIG_HOSTNAME				"onecloud"
 #define CONFIG_ETHADDR				00:15:18:01:81:31
 #define CONFIG_IPADDR				192.168.1.150
@@ -314,9 +314,9 @@
 #define CONFIG_SYS_MEMTEST_START		0x10000000	// 256MB
 #define CONFIG_SYS_MEMTEST_END			0x18000000	// 384MB
 
-// DDR clock: 408~804MHz with fixed step 12MHz
-// #define CFG_DDR_CLK		(636)
-#define CFG_DDR_CLK			(696)
+// DDR clock: 408~804MHz with fixed step 12MHz（对齐本机实测 636MHz 2T）
+#define CFG_DDR_CLK		(636)
+// #define CFG_DDR_CLK			(696)
 // #define CFG_DDR_CLK		(768)
 // #define CFG_DDR_CLK		(792)
 #define CFG_DDR_MODE		(CFG_DDR_32BIT)

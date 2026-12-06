@@ -197,6 +197,11 @@ static ulong
 mmc_write_blocks(struct mmc *mmc, ulong start, lbaint_t blkcnt, const void*src)
 {
 	struct mmc_cmd cmd;
+
+	if (aml_is_emmc_tsd(mmc)) {
+		printf("RAM backup U-Boot: eMMC write disabled\n");
+		return 0;
+	}
 	struct mmc_data data;
 
 	if ((start + blkcnt) > mmc->block_dev.lba) {
@@ -251,6 +256,11 @@ mmc_bwrite(int dev_num, ulong start, lbaint_t blkcnt, const void*src)
 
 	if (!mmc)
 		return 0;
+
+	if (aml_is_emmc_tsd(mmc)) {
+		printf("RAM backup U-Boot: eMMC write disabled\n");
+		return 0;
+	}
 
     if (emmckey_is_access_range_legal(mmc, start, blkcnt) == false) {
         return 0; // error: illegal
@@ -332,10 +342,7 @@ static ulong mmc_bread(int dev_num, ulong start, lbaint_t blkcnt, void *dst)
 		return 0;
 	}
 
-    if (emmckey_is_access_range_legal(mmc, start, blkcnt) == false) {
-        return 0; // error: illegal
-    }
-
+    /* 纯内存备份 U-Boot：写/擦除已在驱动层锁死，读操作放行 emmc_key 区间以便全盘归档 */
 	if (mmc_set_blocklen(mmc, mmc->read_bl_len))
 		return 0;
 
@@ -361,6 +368,11 @@ static ulong
 __mmc_berase(struct mmc *mmc, ulong start, lbaint_t blkcnt)
 {
 	struct mmc_cmd cmd;
+
+	if (aml_is_emmc_tsd(mmc)) {
+		printf("RAM backup U-Boot: eMMC erase disabled\n");
+		return -1;
+	}
 	int err;
 	ulong end, max_end;
 
@@ -491,6 +503,11 @@ static ulong mmc_berase(int dev_num, ulong start, lbaint_t blkcnt)
 	
     if (!mmc) 
 	  	return 0;
+
+    if (aml_is_emmc_tsd(mmc)) {
+        printf("RAM backup U-Boot: eMMC erase disabled\n");
+        return blkcnt;
+    }
     
     if (emmckey_is_access_range_legal(mmc, start, blkcnt) == false) {
         return blkcnt; // illegal error

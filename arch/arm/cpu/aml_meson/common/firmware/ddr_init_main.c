@@ -282,6 +282,9 @@ static unsigned _ddr_init_main(unsigned __TEXT_BASE,unsigned __TEXT_SIZE)
     writel(MESON_USB_BURNER_REBOOT, CONFIG_TPL_BOOT_ID_ADDR);//tell TPL it loaded from USB otg
 #endif//#if defined(CONFIG_AML_V2_USBTOOL)
    
+#if defined(CONFIG_AML_MESON_8)
+    AML_WATCH_DOG_DISABLE(); /* DDR 训练已通过，关闭 5s 超时看门狗以免交接至 U-Boot CLI 后误复位 */
+#endif
     serial_puts("\nEnd ddr main\n");
 
     return 0;

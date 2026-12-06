@@ -34,6 +34,8 @@ int v2_usbburning(unsigned timeout)
         while(1)
         {
                 //watchdog_clear();		//Elvis Fool
+                if(ctrlc())
+                        break;
                 if(usb_pcd_irq())
                         break;
         }
