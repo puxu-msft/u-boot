@@ -184,8 +184,8 @@ config PHY_STM32_USBPHYC
 	  selected by an USB switch.
 
 config MESON_GXBB_USB_PHY
-	bool "Amlogic Meson GXBB USB PHY"
-	depends on PHY && ARCH_MESON && MESON_GXBB
+	bool "Amlogic Meson GXBB/Meson8b USB PHY"
+	depends on PHY && ARCH_MESON && (MESON_GXBB || MESON8B)
 	imply REGMAP
 	help
 	  This is the generic phy driver for the Amlogic Meson GXBB

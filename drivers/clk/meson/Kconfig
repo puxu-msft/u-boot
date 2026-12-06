@@ -1,3 +1,10 @@
+config CLK_MESON_M8B
+	bool "Enable clock support for Amlogic Meson8b"
+	depends on CLK && ARCH_MESON
+	default MESON8B
+	help
+	  启用晶晨 Meson8b（S805）32 位时钟控制器驱动。
+
 config CLK_MESON_GX
 	bool "Enable clock support for Amlogic GX"
 	depends on CLK && ARCH_MESON

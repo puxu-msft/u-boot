@@ -4,6 +4,7 @@
  */
 
 #include <asm/io.h>
+#include <clk.h>
 #include <dm.h>
 #include <phy.h>
 #include "designware.h"
@@ -145,7 +146,56 @@ static int dwmac_meson8b_probe(struct udevice *dev)
 	return designware_eth_probe(dev);
 }
 
+static int dwmac_setup_meson8b(struct udevice *dev, struct eth_pdata *edata)
+{
+	struct dwmac_meson8b_plat *plat = dev_get_plat(dev);
+	struct clk clk;
+	u32 reg0 = 0;
+
+	/* 确保 ETH 门控、片上 SRAM 电源与 500 MHz MPLL2 参考时钟已起振 */
+	if (!clk_get_by_name(dev, "stmmaceth", &clk))
+		clk_enable(&clk);
+	if (!clk_get_by_name(dev, "clkin0", &clk)) {
+		clk_enable(&clk);
+		clk_set_rate(&clk, 500000000UL);
+	}
+
+	switch (edata->phy_interface) {
+	case PHY_INTERFACE_MODE_RGMII:
+	case PHY_INTERFACE_MODE_RGMII_RXID:
+		/* PHY 未开 TX 延时时由 MAC 提供 1/4 周期（2 ns）TX 延时 */
+		reg0 = GX_ETH_REG_0_PHY_INTF |
+		       BIT(4) |
+		       GX_ETH_REG_0_TX_PHASE(1) |
+		       GX_ETH_REG_0_TX_RATIO(2) |
+		       GX_ETH_REG_0_PHY_CLK_EN |
+		       GX_ETH_REG_0_CLK_EN;
+		break;
+	case PHY_INTERFACE_MODE_RGMII_ID:
+	case PHY_INTERFACE_MODE_RGMII_TXID:
+		/* PHY 已开启 TX 内部延时（rgmii-id / rgmii-txid）：显式清零 MAC TX 相位避免双重延时 */
+		reg0 = GX_ETH_REG_0_PHY_INTF |
+		       BIT(4) |
+		       GX_ETH_REG_0_TX_PHASE(0) |
+		       GX_ETH_REG_0_TX_RATIO(2) |
+		       GX_ETH_REG_0_PHY_CLK_EN |
+		       GX_ETH_REG_0_CLK_EN;
+		break;
+	case PHY_INTERFACE_MODE_RMII:
+		reg0 = GX_ETH_REG_0_INVERT_RMII_CLK |
+		       GX_ETH_REG_0_CLK_EN;
+		break;
+	default:
+		dev_err(dev, "Unsupported PHY mode\n");
+		return -EINVAL;
+	}
+
+	out_le32(plat->regs + ETH_REG_0, reg0);
+	return 0;
+}
+
 static const struct udevice_id dwmac_meson8b_ids[] = {
+	{ .compatible = "amlogic,meson8b-dwmac", .data = (ulong)dwmac_setup_meson8b },
 	{ .compatible = "amlogic,meson-gxbb-dwmac", .data = (ulong)dwmac_setup_gx },
 	{ .compatible = "amlogic,meson-g12a-dwmac", .data = (ulong)dwmac_setup_axg },
 	{ .compatible = "amlogic,meson-axg-dwmac", .data = (ulong)dwmac_setup_axg },

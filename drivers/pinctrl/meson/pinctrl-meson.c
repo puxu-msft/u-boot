@@ -57,8 +57,8 @@ const char *meson_pinctrl_get_pin_name(struct udevice *dev,
 {
 	struct meson_pinctrl *priv = dev_get_priv(dev);
 
-	if (selector > priv->data->num_pins ||
-	    selector > priv->data->funcs[0].num_groups)
+	if (selector >= priv->data->num_pins ||
+	    selector >= priv->data->funcs[0].num_groups)
 		snprintf(pin_name, PINNAME_SIZE, "Error");
 	else
 		snprintf(pin_name, PINNAME_SIZE, "%s",

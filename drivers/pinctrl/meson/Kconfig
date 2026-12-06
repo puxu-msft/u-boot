@@ -13,6 +13,10 @@ config PINCTRL_MESON_AXG_PMX
 	select PINCTRL_MESON
 	bool
 
+config PINCTRL_MESON_M8B
+	bool "Amlogic Meson8b SoC pinctrl driver"
+	select PINCTRL_MESON_GX_PMX
+
 config PINCTRL_MESON_GXBB
 	bool "Amlogic Meson GXBB SoC pinctrl driver"
 	select PINCTRL_MESON_GX_PMX

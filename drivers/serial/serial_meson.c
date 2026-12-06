@@ -29,7 +29,7 @@ struct meson_serial_plat {
 
 #if !CONFIG_IS_ENABLED(DM_SERIAL)
 /* UART base address */
-#if defined(CONFIG_MESON_GX)
+#if defined(CONFIG_MESON_GX) || defined(CONFIG_ARCH_MESON8)
 #define AML_UART_BASE	0xc81004c0
 #else /* G12A, AXG, ... */
 #define AML_UART_BASE	0xff803000
@@ -98,16 +98,23 @@ static void meson_serial_init(struct meson_uart *uart)
 	writel(val, &uart->control);
 }
 
+static ulong meson_serial_get_xtal_rate(struct udevice *dev)
+{
+	struct clk clk;
+
+	/* REG5 固定置位 USE_XTAL_CLK（24 MHz 晶振 ÷ 3），须优先取 xtal 时钟；兼容旧 DT 回退 baud */
+	if (!clk_get_by_name(dev, "xtal", &clk))
+		return clk_get_rate(&clk);
+	if (!clk_get_by_name(dev, "baud", &clk))
+		return clk_get_rate(&clk);
+	return 24000000UL;
+}
+
 static int meson_serial_probe(struct udevice *dev)
 {
 	struct meson_serial_plat *plat = dev_get_plat(dev);
 	struct meson_uart *const uart = plat->reg;
-	struct clk per_clk;
-	int ret = clk_get_by_name(dev, "baud", &per_clk);
-
-	if (ret)
-		return ret;
-	ulong rate = clk_get_rate(&per_clk);
+	ulong rate = meson_serial_get_xtal_rate(dev);
 
 	meson_serial_set_baud(uart, rate, CONFIG_BAUDRATE);
 	meson_serial_init(uart);
@@ -173,12 +180,7 @@ static int meson_serial_setbrg(struct udevice *dev, const int baud)
 
 	struct meson_serial_plat *const plat = dev_get_plat(dev);
 	struct meson_uart *const uart = plat->reg;
-	struct clk per_clk;
-	int ret = clk_get_by_name(dev, "baud", &per_clk);
-
-	if (ret)
-		return ret;
-	ulong rate = clk_get_rate(&per_clk);
+	ulong rate = meson_serial_get_xtal_rate(dev);
 	u32 divisor = meson_calc_baud_divisor(rate, baud);
 	u32 calc_baud = (rate / 3) / (divisor + 1);
 	u32 calc_err = baud > calc_baud ? baud - calc_baud : calc_baud - baud;
@@ -242,6 +244,9 @@ static const struct dm_serial_ops meson_serial_ops = {
 
 static const struct udevice_id meson_serial_ids[] = {
 	{ .compatible = "amlogic,meson-uart" },
+	{ .compatible = "amlogic,meson-ao-uart" },
+	{ .compatible = "amlogic,meson6-uart" },
+	{ .compatible = "amlogic,meson8b-uart" },
 	{ .compatible = "amlogic,meson-gx-uart" },
 	{ .compatible = "amlogic,meson-a1-uart" },
 	{ }
