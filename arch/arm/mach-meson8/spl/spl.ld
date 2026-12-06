@@ -12,7 +12,8 @@ ENTRY(_start)
 MEMORY
 {
 	SPL_CODE (rwx) : ORIGIN = 0xd9000000, LENGTH = 0x7c00
-	SPL_BSS  (rw)  : ORIGIN = 0xd9018000, LENGTH = 0x7000
+	/* 避开 B72 Mask ROM 的 0xd9018000..0xd90188ff 工作区、0xd9010000 参数区与 0xd901f800 栈区 */
+	SPL_BSS  (rw)  : ORIGIN = 0xd9019000, LENGTH = 0x6000
 }
 
 SECTIONS

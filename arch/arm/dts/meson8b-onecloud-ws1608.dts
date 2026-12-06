@@ -116,6 +116,8 @@
 	pinctrl-0 = <&eth_rgmii_pins>;
 	pinctrl-names = "default";
 	phy-mode = "rgmii-id";
+	amlogic,tx-delay-ns = <2>;
+	rx-internal-delay-ps = <2000>;
 	phy-handle = <&eth_phy0>;
 
 	mdio {

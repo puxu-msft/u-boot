@@ -157,6 +157,7 @@ static int dwmac_setup_meson8b(struct udevice *dev, struct eth_pdata *edata)
 	struct dwmac_meson8b_plat *plat = dev_get_plat(dev);
 	struct clk clk;
 	u32 reg0 = 0;
+	u32 tx_delay_ns = 0, rx_delay_ps = 0;
 
 	/* 确保 ETH 门控、片上 SRAM 电源与 500 MHz MPLL2 参考时钟已起振 */
 	if (!clk_get_by_name(dev, "stmmaceth", &clk))
@@ -166,23 +167,35 @@ static int dwmac_setup_meson8b(struct udevice *dev, struct eth_pdata *edata)
 		clk_set_rate(&clk, 500000000UL);
 	}
 
+	dev_read_u32(dev, "amlogic,tx-delay-ns", &tx_delay_ns);
+	dev_read_u32(dev, "rx-internal-delay-ps", &rx_delay_ps);
+
 	switch (edata->phy_interface) {
 	case PHY_INTERFACE_MODE_RGMII:
 	case PHY_INTERFACE_MODE_RGMII_RXID:
-	case PHY_INTERFACE_MODE_RGMII_ID:
-	case PHY_INTERFACE_MODE_RGMII_TXID:
-		/*
-		 * 2026-12-07 WS1608 真机千兆实测（0x1511 / 0x1531 / 0x7511 均丢包失败，
-		 * 0x7531 实测 48.6 MiB/s 零重传）：Meson8b + RTL8211F RGMII 需开启
-		 * MPLL2(BIT4)、TX_PHASE(1)、TX_RATIO(2)、PHY_CLK_EN、CLK_EN 与 ADJ_ENABLE|ADJ_SETUP(BIT13|BIT14)。
-		 */
+		/* PHY 未开 TX 延时时默认由 MAC 提供 2 ns（TX_PHASE=1），可由 DT amlogic,tx-delay-ns 覆盖 */
+		if (!dev_read_prop(dev, "amlogic,tx-delay-ns", NULL))
+			tx_delay_ns = 2;
 		reg0 = GX_ETH_REG_0_PHY_INTF |
 		       BIT(4) |
-		       GX_ETH_REG_0_TX_PHASE(1) |
+		       GX_ETH_REG_0_TX_PHASE(tx_delay_ns >> 1) |
 		       GX_ETH_REG_0_TX_RATIO(2) |
 		       GX_ETH_REG_0_PHY_CLK_EN |
-		       GX_ETH_REG_0_CLK_EN |
-		       BIT(13) | BIT(14);
+		       GX_ETH_REG_0_CLK_EN;
+		if (rx_delay_ps == 2000)
+			reg0 |= BIT(13) | BIT(14);
+		break;
+	case PHY_INTERFACE_MODE_RGMII_ID:
+	case PHY_INTERFACE_MODE_RGMII_TXID:
+		/* PHY 已开内部延时时默认 MAC 零附加延时；若板级 DT 显式声明了附加延时（如 WS1608 0x7531）则按 DT 生效 */
+		reg0 = GX_ETH_REG_0_PHY_INTF |
+		       BIT(4) |
+		       GX_ETH_REG_0_TX_PHASE(tx_delay_ns >> 1) |
+		       GX_ETH_REG_0_TX_RATIO(2) |
+		       GX_ETH_REG_0_PHY_CLK_EN |
+		       GX_ETH_REG_0_CLK_EN;
+		if (rx_delay_ps == 2000)
+			reg0 |= BIT(13) | BIT(14);
 		break;
 	case PHY_INTERFACE_MODE_RMII:
 		reg0 = GX_ETH_REG_0_INVERT_RMII_CLK |

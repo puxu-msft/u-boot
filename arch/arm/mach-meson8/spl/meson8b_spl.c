@@ -26,6 +26,7 @@
 
 #define P_WATCHDOG_TC			0xc1109900u
 #define P_WATCHDOG_RESET		0xc1109904u
+#define P_ISA_TIMER_MUX			0xc1109940u
 #define P_ISA_TIMERE			0xc1109954u
 
 #define P_EFUSE_CNTL1			0xda000004u
@@ -128,11 +129,11 @@
 #define P_DDR0_PCTL_DFITPHYRDLAT	0xc8000264u
 #define P_DDR0_PCTL_DFITPHYUPDTYPE1	0xc8000274u
 #define P_DDR0_PCTL_DFITCTRLUPDMIN	0xc8000280u
-#define P_DDR0_PCTL_DFITDRAMCLKDIS	0xc800029cu
-#define P_DDR0_PCTL_DFITDRAMCLKEN	0xc80002a0u
 #define P_DDR0_PCTL_DFISTSTAT0		0xc80002c0u
 #define P_DDR0_PCTL_DFISTCFG0		0xc80002c4u
 #define P_DDR0_PCTL_DFISTCFG1		0xc80002c8u
+#define P_DDR0_PCTL_DFITDRAMCLKEN	0xc80002d0u
+#define P_DDR0_PCTL_DFITDRAMCLKDIS	0xc80002d4u
 #define P_DDR0_PCTL_DFILPCFG0		0xc80002f0u
 
 #define PUB_REG(idx)			(0xc8001000u + ((idx) << 2))
@@ -316,6 +317,7 @@ static int spl_pll_init(void)
 	udelay_spl(10);
 	clrset32(P_HHI_MPEG_CLK_CNTL, BIT(8), 0);
 	udelay_spl(100);
+	spl_uart_flush();
 	spl_uart_init(52u);
 
 	for (tries = 0; tries < 8; tries++) {
@@ -369,6 +371,7 @@ static int spl_pll_init(void)
 		return -2;
 
 	wr32(P_HHI_MPEG_CLK_CNTL, 0x0000d183u);
+	spl_uart_flush();
 	spl_uart_init(0x01c03158u);
 
 	for (tries = 0; tries < 8; tries++) {
@@ -389,6 +392,8 @@ static int spl_pll_init(void)
 		if (rd32(P_HHI_VID_PLL_CNTL) & BIT(31))
 			break;
 	}
+	if (!(rd32(P_HHI_VID_PLL_CNTL) & BIT(31)))
+		spl_puts("SPL: warn VID_PLL unlock\n");
 	udelay_spl(100);
 	return 0;
 }
@@ -726,6 +731,9 @@ static int spl_sdio_cmd(uint32_t send, uint32_t arg, uint32_t ext, uint32_t time
 			wr32(P_SDIO_STATUS_IRQ, BIT(9));
 			if (irqs_out)
 				*irqs_out = r;
+			/* 核对命令响应 CRC7（BIT5） */
+			if (!(r & BIT(5)))
+				return -2;
 			return 0;
 		}
 	}
@@ -742,7 +750,10 @@ static int spl_sdio_wait_card_ready(void)
 		if (!spl_sdio_cmd((45u << 8) | (0x40u + 13u), 1u << 16, 0u, 200000, 0)) {
 			wr32(P_SDIO_MULT_CONFIG, 2u | BIT(8));
 			resp = rd32(P_CMD_ARGUMENT);
-			if ((resp & BIT(8)) && (((resp >> 9) & 0xfu) != 7u))
+			/* 拒绝 SWITCH_ERROR（BIT7）或其它卡错误位，且要求 READY_FOR_DATA + TRAN(4) */
+			if (resp & (BIT(7) | 0xfdf90000u))
+				return -2;
+			if ((resp & BIT(8)) && (((resp >> 9) & 0xfu) == 4u))
 				return 0;
 		}
 		udelay_spl(1000);
@@ -752,7 +763,6 @@ static int spl_sdio_wait_card_ready(void)
 
 static int spl_sdio_switch_extcsd(uint32_t arg)
 {
-	/* CMD6 R1b：写 EXT_CSD（无数据阶段，严格使用 CHECK_DAT0_BUSY） */
 	if (spl_sdio_cmd(BIT(19) | (45u << 8) | (0x40u + 6u), arg, 0u, 300000, 0))
 		return -1;
 	udelay_spl(500);
@@ -765,7 +775,7 @@ static int spl_sdio_read_boot0(uint32_t dst_addr, uint32_t byte_off, uint32_t by
 	uint32_t lba = byte_off >> 9;
 	uint32_t total = (byte_len + 511u) & ~511u;
 	uint32_t bus_width_4 = 0;
-	int rc = 0;
+	int rc = 0, restore_rc;
 
 	/* 确保 SDIO Port C 独占 BOOT_0..3/8/10 引脚（清掉 NAND / SDHC / SD_B 冲突复用） */
 	clrset32(P_PERIPHS_PIN_MUX_2, 0x06c2fc00u, 0);
@@ -785,7 +795,7 @@ static int spl_sdio_read_boot0(uint32_t dst_addr, uint32_t byte_off, uint32_t by
 	if (spl_sdio_switch_extcsd(0x03b30900u))
 		return -10;
 
-	/* 切 4-bit 总线宽度（EXT_CSD[183]=1），失败则 1-bit 兜底 */
+	/* 切 4-bit 总线宽度（EXT_CSD[183]=1）；若失败则显式确认卡端切回 1-bit 后再读 */
 	if (!spl_sdio_switch_extcsd(0x03b70100u)) {
 		spl_sdio_soft_reset();
 		wr32(P_SDIO_CONFIG,
@@ -794,6 +804,9 @@ static int spl_sdio_read_boot0(uint32_t dst_addr, uint32_t byte_off, uint32_t by
 		wr32(P_SDIO_MULT_CONFIG, 2u);
 		bus_width_4 = 1u;
 		udelay_spl(200);
+	} else if (spl_sdio_switch_extcsd(0x03b70000u)) {
+		spl_sdio_switch_extcsd(0x03b30800u);
+		return -15;
 	}
 
 	while (read_done < total) {
@@ -808,10 +821,11 @@ static int spl_sdio_read_boot0(uint32_t dst_addr, uint32_t byte_off, uint32_t by
 		ext = bus_width_4 ? (((1u << 12) + 15u * 4u) << 16)
 				  : (((1u << 12) + 15u) << 16);
 
-		/* CMD18 READ_MULTIPLE_BLOCK */
+		/* CMD18 READ_MULTIPLE_BLOCK；超时或 CRC 错均补发 CMD12 结束卡端多块传输 */
 		if (spl_sdio_cmd(((blks - 1u) << 24) | BIT(17) |
 				 (45u << 8) | (0x40u + 18u),
 				 lba + (read_done >> 9), ext, 500000, &irqs)) {
+			spl_sdio_cmd(BIT(19) | (45u << 8) | (0x40u + 12u), 0u, 0u, 300000, 0);
 			rc = -11;
 			break;
 		}
@@ -831,8 +845,10 @@ static int spl_sdio_read_boot0(uint32_t dst_addr, uint32_t byte_off, uint32_t by
 		read_done += chunk;
 	}
 
-	/* 读毕切回 PARTITION_CONFIG=0x08（保持 boot0 启动使能，访问区切回 user） */
-	spl_sdio_switch_extcsd(0x03b30800u);
+	/* 读毕切回 PARTITION_CONFIG=0x08（保持 boot0 启动使能，访问区切回 user）；若失败不放行跳转 */
+	restore_rc = spl_sdio_switch_extcsd(0x03b30800u);
+	if (!rc && restore_rc)
+		rc = -14;
 	__asm__ volatile ("dsb sy\nisb" ::: "memory");
 	return rc;
 }
@@ -856,6 +872,8 @@ static int meson8b_early_hw_init(void)
 {
 	int rc;
 
+	/* 确保 ISA_TIMERE（0xc1109954）工作在 1 us 步进，不依赖 Mask ROM 残留配置 */
+	clrset32(P_ISA_TIMER_MUX, 0x7u << 8, 0x1u << 8);
 	clrset32(P_EFUSE_CNTL1, 0, BIT(27));
 	wr32(P_JTAG_CTRL, 0x102u);
 
@@ -939,9 +957,13 @@ void meson8b_spl_cold_main(void)
 	spl_puts("\n");
 	spl_uart_flush();
 
-	spl_wdt_disable();
-	wr32(P_AO_RTI_STATUS_REG0, 0);
-	__asm__ volatile ("dsb sy\nisb" ::: "memory");
+	/* 保持 7.6 s 看门狗与 AO_RTI_STATUS_REG0 直到 TPL 的 meson8_board_late_init() 解除；跳转前刷空 I-Cache */
+	__asm__ volatile (
+		"mov r0, #0\n"
+		"mcr p15, 0, r0, c7, c5, 0\n"
+		"dsb sy\n"
+		"isb\n"
+		::: "r0", "memory");
 
 	uboot_entry = (void (*)(void))load_addr;
 	uboot_entry();
