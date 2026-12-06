@@ -16,6 +16,28 @@ static int do_bootstage_report(struct cmd_tbl *cmdtp, int flag, int argc,
 	return 0;
 }
 
+/*
+ * bootstage mark <名字>：以新分配的 id 记下此刻的时间，让脚本给自己的各步打点（与 C 代码里的 bootstage_mark_name 同一张表，report 与交给操作系统的设备树里都有）。
+ * 名字要复制一份：argv 指向命令行缓冲区，bootstage 却一直留着这个指针，到打印报告或引导时写进设备树才用。
+ * 提示符下敲空行重复上一条命令时不再打点（顶层的 bootstage 命令可重复，子表里的标志管不到这里）：一个点只记它真被执行的那一次。
+ */
+static int do_bootstage_mark(struct cmd_tbl *cmdtp, int flag, int argc,
+			     char *const argv[])
+{
+	char *name;
+
+	if (flag & CMD_FLAG_REPEAT)
+		return 0;
+	if (argc != 2 || !*argv[1])
+		return CMD_RET_USAGE;
+	name = strdup(argv[1]);
+	if (!name)
+		return CMD_RET_FAILURE;
+	bootstage_mark_name(BOOTSTAGE_ID_ALLOC, name);
+
+	return 0;
+}
+
 #if IS_ENABLED(CONFIG_BOOTSTAGE_STASH)
 static int get_base_size(int argc, char *const argv[], ulong *basep,
 			 ulong *sizep)
@@ -64,6 +86,7 @@ static int do_bootstage_stash(struct cmd_tbl *cmdtp, int flag, int argc,
 
 static struct cmd_tbl cmd_bootstage_sub[] = {
 	U_BOOT_CMD_MKENT(report, 2, 1, do_bootstage_report, "", ""),
+	U_BOOT_CMD_MKENT(mark, 2, 0, do_bootstage_mark, "", ""),
 #if IS_ENABLED(CONFIG_BOOTSTAGE_STASH)
 	U_BOOT_CMD_MKENT(stash, 4, 0, do_bootstage_stash, "", ""),
 	U_BOOT_CMD_MKENT(unstash, 4, 0, do_bootstage_stash, "", ""),
@@ -95,6 +118,7 @@ U_BOOT_CMD(bootstage, 4, 1, do_boostage,
 	"Boot stage command",
 	" - check boot progress and timing\n"
 	"report                      - Print a report\n"
+	"mark <name>                 - Record the current time as <name>\n"
 #if IS_ENABLED(CONFIG_BOOTSTAGE_STASH)
 	"stash [<start> [<size>]]    - Stash data into memory\n"
 	"unstash [<start> [<size>]]  - Unstash data from memory\n"
