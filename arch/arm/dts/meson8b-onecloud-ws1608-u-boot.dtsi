@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0+
+
+/ {
+	soc {
+		bootph-all;
+	};
+};
+
+&cbus {
+	bootph-all;
+};
+
+&aobus {
+	bootph-all;
+};
+
+&hhi {
+	bootph-all;
+};
+
+&clkc {
+	bootph-all;
+};
+
+&timer_abcde {
+	bootph-all;
+};
+
+&pinctrl_aobus {
+	bootph-all;
+};
+
+&uart_AO {
+	bootph-all;
+};

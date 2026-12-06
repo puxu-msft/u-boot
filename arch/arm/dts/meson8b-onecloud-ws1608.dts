@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * 迅雷玩客云 OneCloud WS1608（V1，Amlogic Meson8b / S805，1 GiB DDR3，8 GB eMMC）设备树
+ * 外设与 GPIO 均核对自本机原厂 DTB（stock-ws1608.dtb）及实机启动日志。
+ */
+
+/dts-v1/;
+
+#include "../../../../dts/upstream/src/arm/amlogic/meson8b.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "Xunlei OneCloud WS1608";
+	compatible = "xunlei,onecloud-ws1608", "amlogic,meson8b";
+
+	aliases {
+		serial0 = &uart_AO;
+		ethernet0 = &ethmac;
+		mmc0 = &emmc_slot;
+		mmc1 = &sd_card_slot;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* WS1608 实测 1 GiB DDR 位于 0x00000000..0x3fffffff（原厂 U-Boot bdinfo 与内核验证） */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x40000000>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-red {
+			label = "ws1608:red:status";
+			gpios = <&gpio_ao GPIOAO_2 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+
+		led-green {
+			label = "ws1608:green:status";
+			gpios = <&gpio_ao GPIOAO_3 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+
+		led-blue {
+			label = "ws1608:blue:status";
+			gpios = <&gpio_ao GPIOAO_4 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+
+	vcc_3v3: regulator-vcc-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "VCC3V3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+};
+
+&uart_AO {
+	status = "okay";
+	pinctrl-0 = <&uart_ao_a_pins>;
+	pinctrl-names = "default";
+};
+
+&pinctrl_cbus {
+	sd_c_pins: sd-c {
+		mux {
+			groups = "sd_d0_c", "sd_d1_c", "sd_d2_c", "sd_d3_c",
+				 "sd_cmd_c", "sd_clk_c";
+			function = "sd_c";
+			bias-pull-up;
+		};
+	};
+};
+
+&sdio {
+	status = "okay";
+	pinctrl-0 = <&sd_c_pins>;
+	pinctrl-names = "default";
+
+	/* SDIO Port C（slot 2）：板载 8 GB eMMC，4-bit 模式 */
+	emmc_slot: slot@2 {
+		compatible = "mmc-slot";
+		reg = <2>;
+		status = "okay";
+		bus-width = <4>;
+		no-sd;
+		no-sdio;
+		non-removable;
+		cap-mmc-highspeed;
+		max-frequency = <50000000>;
+		vmmc-supply = <&vcc_3v3>;
+		vqmmc-supply = <&vcc_3v3>;
+	};
+
+	/* SDIO Port B（slot 1）：外置 SD 卡槽 */
+	sd_card_slot: slot@1 {
+		compatible = "mmc-slot";
+		reg = <1>;
+		status = "disabled";
+		bus-width = <4>;
+		cap-sd-highspeed;
+		cd-gpios = <&gpio CARD_6 GPIO_ACTIVE_LOW>;
+		vmmc-supply = <&vcc_3v3>;
+		vqmmc-supply = <&vcc_3v3>;
+	};
+};
+
+&ethmac {
+	status = "okay";
+	pinctrl-0 = <&eth_rgmii_pins>;
+	pinctrl-names = "default";
+	phy-mode = "rgmii-id";
+	phy-handle = <&eth_phy0>;
+
+	mdio {
+		compatible = "snps,dwmac-mdio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Realtek RTL8211F（PHY ID 0x001cc916，复位脚 GPIOH_4） */
+		eth_phy0: ethernet-phy@0 {
+			reg = <0>;
+			reset-assert-us = <10000>;
+			reset-deassert-us = <30000>;
+			reset-gpios = <&gpio GPIOH_4 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&usb0_phy {
+	status = "okay";
+};
+
+&usb1_phy {
+	status = "okay";
+};
+
+&usb0 {
+	status = "okay";
+};
+
+&usb1 {
+	status = "okay";
+};

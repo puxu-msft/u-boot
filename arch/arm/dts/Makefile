@@ -54,8 +54,11 @@ dtb-$(CONFIG_ROCKCHIP_RK3368) += \
 dtb-$(CONFIG_ARCH_S5P4418) += \
 	s5p4418-nanopi2.dtb
 
-dtb-$(CONFIG_ARCH_MESON) += \
+dtb-$(CONFIG_ARCH_MESON64) += \
 	meson-a1-ad401.dtb
+
+dtb-$(CONFIG_ARCH_MESON8) += \
+	meson8b-onecloud-ws1608.dtb
 
 dtb-$(CONFIG_ARCH_TEGRA) += \
 	tegra20-acer-a500-picasso.dtb \
