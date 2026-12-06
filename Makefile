@@ -722,14 +722,15 @@ $(VERSION_FILE):
 		@( printf '#define U_BOOT_LAST_CHANGED "%s"\n' \
 		 '$(shell git log | grep Date -m 1)' )>>  $@.tmp
 		@( printf '#define U_BOOT_BUILD_TIME "%s"\n' \
-		 '$(shell date)' )>>  $@.tmp
+		 '$(shell LC_ALL=C date -u $${SOURCE_DATE_EPOCH:+-d "@$$SOURCE_DATE_EPOCH"})' )>>  $@.tmp
 		@( printf '#define U_BOOT_BUILD_NAME "%s"\n' \
-		 '$(shell echo ${LOGNAME})' )>>  $@.tmp
+		 '$${SOURCE_DATE_EPOCH:+homeiot}$${SOURCE_DATE_EPOCH:-'$(shell echo ${LOGNAME})'}' )>>  $@.tmp
 		@cmp -s $@ $@.tmp && rm -f $@.tmp || mv -f $@.tmp $@
 
 $(TIMESTAMP_FILE):
-		@LC_ALL=C date +'#define U_BOOT_DATE "%b %d %C%y"' > $@
-		@LC_ALL=C date +'#define U_BOOT_TIME "%T"' >> $@
+		@LC_ALL=C date -u $${SOURCE_DATE_EPOCH:+-d "@$$SOURCE_DATE_EPOCH"} +'#define U_BOOT_DATE "%b %d %C%y"' > $@.tmp
+		@LC_ALL=C date -u $${SOURCE_DATE_EPOCH:+-d "@$$SOURCE_DATE_EPOCH"} +'#define U_BOOT_TIME "%T"' >> $@.tmp
+		@cmp -s $@ $@.tmp && rm -f $@.tmp || mv -f $@.tmp $@
 
 updater:
 		$(MAKE) -C tools/updater all

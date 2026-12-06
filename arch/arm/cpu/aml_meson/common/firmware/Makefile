@@ -10,7 +10,7 @@ endif
 
 all:
 ifdef CONFIG_AML_SMP
-	./bin2code smp_code $(SRCTREE)/$(CPUDIR)/$(SOC)/firmware/smp.bin $(SRCTREE)/$(CPUDIR)/$(SOC)/firmware/smp.dat
+	python3 ./bin2code.py smp_code $(SRCTREE)/$(CPUDIR)/$(SOC)/firmware/smp.bin $(OBJTREE)/include2/smp.dat
 endif
 	$(MAKE) -f Makefile.$(targetComplier)
 
