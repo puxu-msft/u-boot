@@ -7,11 +7,12 @@
  *   2. 认出之后马上清进入标记、置上“下次回原厂一次”（下称回原厂标记）并写回 DRAM。从这里到第 4 步撤掉之前，U-Boot 里的任何失败（启动列表全部失败、booti 返回、panic 之后的复位如 “FDT creation failed!”、挂死被看门狗复位）下一次进存根都直接回原厂，不依赖失败路径上还有代码可跑。随后设 zx_boot_entry=selector、zx_boot_attempt=<计数>，把 bootcmd 换成 zxboot autoboot、bootdelay 换成 -2（U-Boot 自己的倒计时不再看按键，停不停由 zxboot autoboot 判）。
  *   3. zxboot autoboot：先开 zx_selector_bootdelay 秒的窗口，串口上收到完整的停止串（zx_selector_stopkey）才留在 U-Boot，并撤掉回原厂标记（有人在场，由人决定）。没接串口时 RX 悬空，噪声随时可能送来字节，缺省的“任意一个字节就停”会让设备停在提示符上；做法同上游 AUTOBOOT_KEYED，但它是编译期开关，会连非经存根的进入一起改掉，所以只对这一条路做。窗口过后核看门狗：控制 DT 里每颗看门狗都已由 U-Boot 起好（WDT 类的 wdt_start 成功，就绪位等不到时它失败）才做无人值守的启动，不然挂死就再也回不来，直接复位回原厂。都在跑时再置一次回原厂标记（停在提示符后手动 run bootcmd 的路径同样受保护），关掉 Ctrl-C 检查并清掉已经记下的 Ctrl-C（噪声里的 0x03 会打断 hush 的 for 循环；AUTOBOOT_KEYED 同样关），执行 zx_selector_boot；它返回就是没交给操作系统，复位回原厂。配置出错（zx_selector_boot 没设、停止串超长）同样复位，不落到提示符。
  *   4. 交给操作系统（zx279131_boot_control_os_handoff，bootm_final 在打出 “Starting kernel ...” 之后调 board_quiesce_devices()，见 netfabric.c）：撤掉本 U-Boot 自动置的回原厂标记，计数留着。撤掉之后 U-Boot 还有一小段要走：bootm_final 里的 dm_remove_devices_active()（boot/bootm.c），boot_jump_linux 里的 cleanup_before_linux()、PSCI 初始化、放行次级核、切换异常级（arch/arm/lib/bootm.c）；在这一段里挂死时标记已撤，由计数兜。只有 booti 与 bootm 引导 Linux 经过 bootm_final（arm 上只有 boot_jump_linux 调它）、撤标记；其余交出方式都不经过它、不撤，下一次照样回原厂一次，本构建里有的是 go、bootelf、bootvx，以及 bootm 引导 Linux 之外的类型（ELF、RTEMS、VxWorks，和 autostart=yes 时由 do_bootm_standalone 直接调入口的 os = u-boot 独立程序映像）。开了 CONFIG_TRACE 时每次 booti、bootm 都先走一遍 fake go，同样经 bootm_final 撤标记，本构建没开。
- * 计数的语义是“经存根进了 U-Boot、还没被操作系统确认起好的连续次数”：存根进 U-Boot 前加一，加到 BC_ATTEMPT_LIMIT 就回原厂并清零；OpenWrt 起来、通过健康检查后清零（写控制块，tools/uboot-persist/README.md）。回原厂标记管的是第 2 步置上到第 4 步撤掉之间（存根回原厂时整块清，计数一并清零）；这段之外的失败由计数兜：第 4 步之后（上面那一小段与操作系统阶段：内核与用户态起不来、被看门狗复位），以及第 1 步之前（从入口到 board_late_init 之间的初始化，即 board_init_f 与 common/board_r.c 的 init_sequence_r 里 board_late_init 之前的部分，挂死或复位；它之后的 initr_net、initr_post、initr_mem 与 run_main_loop 已在标记的保护里），还有认不出经存根进入的时候（如控制 DT 缺 u-boot,boot-control），都没有置着的标记，连续两次后第三次进存根回原厂。
- * zxboot 的其余子命令：看控制块与看门狗、手动置回原厂标记（交给操作系统时不撤）、整块清。本文件的输出都以 “zxboot:” 开头：用户敲的命令就叫这个名字，搜日志一个前缀就够。
+ * 计数的语义是“经存根进了 U-Boot、还没被操作系统确认起好的连续次数”：存根进 U-Boot 前加一，加到 BC_ATTEMPT_LIMIT 就回原厂并清零；OpenWrt 起来、通过健康检查后清零（写控制块，tools/uboot-persist/README.md）。回原厂标记管的是第 2 步置上到第 4 步撤掉之间（存根回原厂时整块清，计数一并清零）；这段之外的失败由计数兜：第 4 步之后（上面那一小段与操作系统阶段：内核与用户态起不来、被看门狗复位），以及第 1 步之前（从入口到 board_late_init 之间的初始化，即 board_init_f 与 common/board_r.c 的 init_sequence_r 里 board_late_init 之前的部分，挂死或复位；它之后的 initr_net、initr_post、initr_mem 与 run_main_loop 已在标记的保护里），还有认不出经存根进入的时候（如控制 DT 缺 u-boot,boot-control），以及停止串或 zxboot stay 撤掉标记之后（提示符上 reset、嵌套提示符到点复位、挂死被看门狗复位），都没有置着的标记，每一次消耗一次计数，连续两次后第三次进存根回原厂。
+ * zxboot 的其余子命令：看控制块与看门狗、手动置回原厂标记（交给操作系统时不撤）、整块清，以及给启动脚本用的 zxboot stay（见 zx_stay）。本文件的输出都以 “zxboot:” 开头：用户敲的命令就叫这个名字，搜日志一个前缀就够。
  * 控制块落在交接记录区里，U-Boot 按普通可缓存内存映射它。读之前不必失效：存根交接之前已按地址把控制块写回 DRAM，U-Boot 开 D-cache 之前整体失效过。每次写完都按地址写回 DRAM：TOPCRM 整机复位与看门狗复位都不写回脏的缓存行，下一次进存根时只看得到 DRAM 里的内容。
  */
 
+#include <cli.h>
 #include <command.h>
 #include <console.h>
 #include <cpu_func.h>
@@ -143,8 +144,11 @@ static noinline void zx_bc_arm(struct zx_boot_control *bc, bool automatic)
 	zx_bc_armed = automatic && !by_hand ? bc : NULL;
 }
 
-/* 撤掉本 U-Boot 自动置的回原厂标记并写回 DRAM，计数与进入标记不动；没有自动置的标记（没置过、已撤、手动置的）时什么都不写 */
-static void zx_bc_disarm(const char *why)
+/*
+ * 撤掉本 U-Boot 自动置的回原厂标记并写回 DRAM，计数与进入标记不动；没有自动置的标记（没置过、已撤、手动置的）时什么都不写。
+ * noinline：e2e 的变异件对照在 zx_stay 里找调它的 bl。
+ */
+static noinline void zx_bc_disarm(const char *why)
 {
 	struct zx_boot_control *bc = zx_bc_armed;
 
@@ -302,6 +306,41 @@ static int zx_autoboot(struct zx_boot_control *bc)
 	return zx_bc_give_up(bc, "zx_selector_boot returned without handing over to an OS");
 }
 
+/*
+ * zxboot stay <秒>|forever：在这里进一个嵌套的命令行提示符，不返回。给启动顺序里取到的启动脚本用（如主机经网络一级发布的交互脚本）：经存根进入时脚本跑在 zxboot autoboot 的启动列表里，脚本返回后启动列表的 for 循环会接着试下一级，整张列表返回后 zx_autoboot 复位回原厂，脚本自己跳不出这两层、回不到主循环的提示符；在这里直接进 cli_loop 就不经过它们。
+ * 超时由本命令设 bootretry（CONFIG_BOOT_RETRY 加 RESET_TO_RETRY）：每个提示符出现后 <秒> 内没收到完整的一行就复位（common/cli_hush.c 的 get_user_input 每读一行前重新计时，读到一半不顺延）；forever 设成 -1、不超时。参数必给：主机发布的脚本无人接时要能回到启动链，不给参数时由调用方事先设 bootretry 的写法，忘设或展开成空就永不超时，设成 0 或非数字就每个提示符立即复位。
+ * 进提示符前照停止串的做法撤掉本 U-Boot 自动置的回原厂标记（手动置的留着），交互方不接时由到点复位与计数把设备带回启动链（见文件头的计数）；恢复 Ctrl-C 检查并清掉已记下的 Ctrl-C（zx_autoboot 执行启动列表时关了它）。stdin、stdout 接哪些设备由调用方事先设好（经网络时 stdin 只接 nc，悬空的串口 RX 上的噪声进不了命令行）。
+ * 嵌套提示符里 reset、run bootcmd 照常（bootretry 留着，之后的提示符照样计时）；旧 hush 在交互输入上不接受 exit（common/cli_hush.c 的 parse_stream_outer），读串口或 nc 也不会读到文件尾，cli_loop 不返回。不用控制块，控制 DT 缺 u-boot,boot-control 时照样可用。
+ * noinline：e2e 的变异件对照在本函数的范围里找调 zx_bc_disarm 与 disable_ctrlc 的 bl。
+ */
+static noinline int zx_stay(const char *arg)
+{
+	ulong secs = 0;
+	char *end;
+
+	if (strcmp(arg, "forever")) {
+		secs = dectoul(arg, &end);
+		if (!*arg || *end || strlen(arg) > 9 || !secs)
+			return CMD_RET_USAGE;
+		if (!IS_ENABLED(CONFIG_RESET_TO_RETRY)) {
+			printf("zxboot: stay %lu needs CONFIG_RESET_TO_RETRY, this U-Boot cannot reset at an unanswered prompt\n", secs);
+			return CMD_RET_FAILURE;
+		}
+	}
+	env_set("bootretry", secs ? simple_itoa(secs) : "-1");
+	zx_bc_disarm("a boot script asked to stay in U-Boot");
+	disable_ctrlc(0);
+	clear_ctrlc();
+	if (secs)
+		printf("zxboot: staying in U-Boot at a nested prompt as the boot script asked (stdin %s; the board resets when a prompt gets no command line within %lu s; \"reset\" or \"run bootcmd\" boots again)\n",
+		       env_get("stdin") ?: "?", secs);
+	else
+		printf("zxboot: staying in U-Boot at a nested prompt as the boot script asked (stdin %s; no timeout; \"reset\" or \"run bootcmd\" boots again)\n",
+		       env_get("stdin") ?: "?");
+	cli_loop();
+	return CMD_RET_FAILURE;
+}
+
 static void zx_bc_show(const struct zx_boot_control *bc)
 {
 	const char *entry = env_get("zx_boot_entry");
@@ -327,6 +366,8 @@ static int do_zxboot(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv
 {
 	struct zx_boot_control *bc;
 
+	if (argc >= 2 && !strcmp(argv[1], "stay"))
+		return argc == 3 ? zx_stay(argv[2]) : CMD_RET_USAGE;
 	if (argc != 2)
 		return CMD_RET_USAGE;
 	bc = zx_bc_locate();
@@ -352,10 +393,11 @@ static int do_zxboot(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv
 	return CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(zxboot, 2, 0, do_zxboot,
+U_BOOT_CMD(zxboot, 3, 0, do_zxboot,
 	   "boot control block shared with the osgi1 selector stub",
 	   "status      - show the block, the watchdogs and whether this boot came through the selector\n"
 	   "zxboot autoboot    - the selector path's autoboot: stop window (zx_selector_bootdelay, zx_selector_stopkey), watchdog check, then zx_selector_boot; returns to the vendor system once if no OS is booted\n"
 	   "zxboot vendor-once - make the next selector run return to the vendor system once (kept when an OS is booted)\n"
-	   "zxboot clear       - clear the whole block (vendor-once, attempt counter, entered mark)");
+	   "zxboot clear       - clear the whole block (vendor-once, attempt counter, entered mark)\n"
+	   "zxboot stay <s>|forever - for a boot script: withdraw the vendor-once this U-Boot armed and enter a nested prompt that does not return; a prompt that gets no command line within <s> seconds resets the board (sets bootretry; set stdin first)");
 #endif
