@@ -114,11 +114,18 @@ static int meson_mx_sdio_send_stop(struct meson_mx_sdio_plat *plat)
 	writel(0, plat->base + MESON_MX_SDIO_EXT);
 	writel(send, plat->base + MESON_MX_SDIO_SEND);
 
-	readl_poll_timeout(plat->base + MESON_MX_SDIO_IRQS, irqs,
-			   (irqs & IRQS_CMD_INT) && !(irqs & IRQS_CMD_BUSY),
-			   MESON_MX_SDIO_CMD_TIMEOUT_US);
+	int ret;
+
+	ret = readl_poll_timeout(plat->base + MESON_MX_SDIO_IRQS, irqs,
+				 (irqs & IRQS_CMD_INT) && !(irqs & IRQS_CMD_BUSY),
+				 MESON_MX_SDIO_CMD_TIMEOUT_US);
 	writel(IRQS_CMD_INT, plat->base + MESON_MX_SDIO_IRQS);
-	return 0;
+	if (ret) {
+		setbits_le32(plat->base + MESON_MX_SDIO_IRQC, IRQC_SOFT_RESET);
+		udelay(2);
+		writel(IRQS_CMD_INT | BIT(8), plat->base + MESON_MX_SDIO_IRQS);
+	}
+	return ret;
 }
 
 static int meson_mx_sdio_send_cmd(struct udevice *dev, struct mmc_cmd *cmd,

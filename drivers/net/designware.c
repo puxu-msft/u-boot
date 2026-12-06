@@ -596,12 +596,15 @@ int designware_eth_init(struct dw_eth_dev *priv, u8 *enetaddr)
 	if (ret) {
 		printf("Could not initialize PHY %s\n",
 		       priv->phydev->dev->name);
+		clrbits_le32(&dma_p->opmode, RXSTART | TXSTART);
 		return ret;
 	}
 
 	ret = dw_adjust_link(priv, mac_p, priv->phydev);
-	if (ret)
+	if (ret) {
+		clrbits_le32(&dma_p->opmode, RXSTART | TXSTART);
 		return ret;
+	}
 
 	return 0;
 }

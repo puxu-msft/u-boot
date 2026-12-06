@@ -1401,6 +1401,6 @@ U_BOOT_DRIVER(usb_dwc2) = {
 	.remove = dwc2_usb_remove,
 	.ops	= &dwc2_usb_ops,
 	.priv_auto	= sizeof(struct dwc2_priv),
-	.flags	= DM_FLAG_ALLOC_PRIV_DMA,
+	.flags	= DM_FLAG_ALLOC_PRIV_DMA | DM_FLAG_OS_PREPARE,
 };
 #endif
