@@ -1,4 +1,4 @@
-if ARCH_MESON
+if ARCH_MESON64
 
 config MESON64_COMMON
 	bool

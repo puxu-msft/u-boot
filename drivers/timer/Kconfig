@@ -310,6 +310,12 @@ config MTK_TIMER
 	  Select this to enable support for the timer found on
 	  MediaTek devices.
 
+config MESON_TIMER
+	bool "Amlogic Meson TimerE support"
+	depends on TIMER && ARCH_MESON
+	help
+	  启用晶晨 Meson8/Meson8b 64 位 ISA TimerE（1 MHz 微秒计数）定时器驱动。
+
 config MCHP_PIT64B_TIMER
 	bool "Microchip 64-bit periodic interval timer support"
 	depends on TIMER && ARCH_AT91

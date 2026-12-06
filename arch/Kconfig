@@ -442,7 +442,8 @@ config SYS_CONFIG_NAME
 	string "Board header file" if ARCH_MESON || ARCH_VERSAL || \
 		ARCH_VERSAL_NET || ARCH_ZYNQ || ARCH_ZYNQMP || \
 		ARCH_ZYNQMP_R5 || MICROBLAZE || NIOS2
-	default "meson64" if ARCH_MESON
+	default "meson64" if ARCH_MESON64
+	default "meson8" if ARCH_MESON8
 	default "microblaze-generic" if MICROBLAZE
 	default "xilinx_versal" if ARCH_VERSAL
 	default "xilinx_versal_net" if ARCH_VERSAL_NET

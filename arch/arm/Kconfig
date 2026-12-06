@@ -867,8 +867,21 @@ config ARCH_MESON
 	imply DM_RNG
 	help
 	  Support for the Meson SoC family developed by Amlogic Inc.,
-	  targeted at media players and tablet computers. We currently
-	  support the S905 (GXBaby) 64-bit SoC.
+	  covering both 32-bit Meson8/Meson8b (ARMv7) and 64-bit Meson64 (ARMv8) SoCs.
+
+if ARCH_MESON
+choice
+	prompt "Amlogic Meson architecture"
+	default ARCH_MESON64
+
+config ARCH_MESON64
+	bool "Amlogic Meson64 (64-bit ARMv8: GX/AXG/G12/A1)"
+
+config ARCH_MESON8
+	bool "Amlogic Meson8 (32-bit ARMv7: Meson8/Meson8b)"
+
+endchoice
+endif
 
 config ARCH_MEDIATEK
 	bool "MediaTek SoCs"
@@ -2368,6 +2381,7 @@ source "arch/arm/mach-owl/Kconfig"
 source "arch/arm/mach-renesas/Kconfig"
 
 source "arch/arm/mach-meson/Kconfig"
+source "arch/arm/mach-meson8/Kconfig"
 
 source "arch/arm/mach-mediatek/Kconfig"
 

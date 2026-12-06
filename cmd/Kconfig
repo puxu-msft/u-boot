@@ -3231,7 +3231,7 @@ config CMD_UBIFS
 
 config CMD_MESON
 	bool "Amlogic Meson commands"
-	depends on ARCH_MESON
+	depends on ARCH_MESON64 && MESON_SM
 	default y
 	help
 	  Enable useful commands for the Meson Soc family developed by Amlogic Inc.

@@ -1,0 +1,48 @@
+if ARCH_MESON8
+
+config MESON8_COMMON
+	bool
+	select CPU_V7A
+	select CLK
+	select DM
+	select DM_SERIAL
+	select DM_GPIO
+	select DM_RESET
+	select PINCTRL
+	select SYSCON
+	select REGMAP
+	select TIMER
+	select MESON_TIMER
+	select BOARD_LATE_INIT
+	imply CMD_DM
+
+choice
+	prompt "Meson8 platform select"
+	default MESON8B
+
+config MESON8B
+	bool "Meson8b (S805)"
+	select MESON8_COMMON
+	select CLK_MESON_M8B
+	select PINCTRL_MESON_M8B
+	imply OF_UPSTREAM
+	help
+	  支持晶晨 32 位 ARMv7 Meson8b（S805，四核 Cortex-A5）SoC。
+
+endchoice
+
+config SYS_SOC
+	default "meson8"
+
+config SYS_MALLOC_F_LEN
+	default 0x4000
+
+config SYS_VENDOR
+	string "Vendor name"
+	default "amlogic"
+
+config SYS_BOARD
+	string "Board name"
+	default ""
+
+endif
