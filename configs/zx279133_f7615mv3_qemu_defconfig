@@ -18,6 +18,11 @@ CONFIG_ARMV8_PSCI_NR_CPUS=2
 CONFIG_COUNTER_FREQUENCY=0
 # CONFIG_PSCI_RESET is not set
 CONFIG_BOOTDELAY=2
+# 启动请求停在提示符时的空闲超时（board/zte/f7615mv3/f7615mv3.env 的 boot_request）：BOOT_RETRY_TIME=-1 让提示符缺省不超时（打断 autoboot 之后照旧），boot_request 停住时才设 bootretry（环境变量回调即时生效），读行空闲到点由老 hush 按 RETRY_BOOTCMD 重跑 bootcmd；MIN=1 免得 bootretry=0 变成读行立即超时
+CONFIG_BOOT_RETRY=y
+CONFIG_BOOT_RETRY_TIME=-1
+CONFIG_BOOT_RETRY_MIN=1
+CONFIG_RETRY_BOOTCMD=y
 CONFIG_SYS_PBSIZE=1049
 CONFIG_SYS_CONSOLE_IS_IN_ENV=y
 CONFIG_HUSH_PARSER=y
