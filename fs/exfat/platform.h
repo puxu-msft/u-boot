@@ -24,7 +24,16 @@
 #ifndef PLATFORM_H_INCLUDED
 #define PLATFORM_H_INCLUDED
 
-#if defined(__linux__) || defined(__GLIBC__) || defined(__GNU__)
+#if defined(__UBOOT__)
+
+#define exfat_bswap16(x) __builtin_bswap16(x)
+#define exfat_bswap32(x) __builtin_bswap32(x)
+#define exfat_bswap64(x) __builtin_bswap64(x)
+#define EXFAT_BYTE_ORDER __BYTE_ORDER__
+#define EXFAT_LITTLE_ENDIAN __ORDER_LITTLE_ENDIAN__
+#define EXFAT_BIG_ENDIAN __ORDER_BIG_ENDIAN__
+
+#elif defined(__linux__) || defined(__GLIBC__) || defined(__GNU__)
 
 #ifndef __UBOOT__
 #include <endian.h>

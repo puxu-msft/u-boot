@@ -126,7 +126,8 @@ void exfat_unix2exfat(time_t unix_time, le16_t* date, le16_t* time,
 
 	unix_time -= shift;
 
-	days = unix_time / SEC_IN_DAY;
+	uint64_t rel = (uint64_t)unix_time;
+	days = rel / (uint64_t)SEC_IN_DAY;
 	year = (4 * days) / (4 * 365 + 1);
 	days -= year * 365 + LEAP_YEARS(year);
 	month = 0;
@@ -144,14 +145,14 @@ void exfat_unix2exfat(time_t unix_time, le16_t* date, le16_t* time,
 	}
 	day = days + 1;
 
-	hour = (unix_time % SEC_IN_DAY) / SEC_IN_HOUR;
-	min = (unix_time % SEC_IN_HOUR) / SEC_IN_MIN;
-	twosec = (unix_time % SEC_IN_MIN) / 2;
+	hour = (rel % (uint64_t)SEC_IN_DAY) / (uint64_t)SEC_IN_HOUR;
+	min = (rel % (uint64_t)SEC_IN_HOUR) / (uint64_t)SEC_IN_MIN;
+	twosec = (rel % (uint64_t)SEC_IN_MIN) / 2;
 
 	*date = cpu_to_le16(day | (month << 5) | (year << 9));
 	*time = cpu_to_le16(twosec | (min << 5) | (hour << 11));
 	if (centisec)
-		*centisec = (unix_time % 2) * 100;
+		*centisec = (rel % 2) * 100;
 
 	/* record our local timezone offset in exFAT (15 minute increment) format */
 	*tzoffset = (uint8_t)(-exfat_timezone / 60 / 15) | 0x80;
