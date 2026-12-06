@@ -477,6 +477,8 @@ static int parse_stream_outer(struct in_str *inp, int flag);
 #ifndef __U_BOOT__
 static int parse_string_outer(const char *s, int flag);
 static int parse_file_outer(FILE *f);
+#else
+static int parse_string_outer_raw(const char *s, int flag);
 #endif
 #ifndef __U_BOOT__
 /*   job management: */
@@ -1576,7 +1578,7 @@ static int run_pipe_real(struct pipe *pi)
 		rcode = run_list_real(child->group);
 		restore_redirects(squirrel);
 #else
-		if (pi->num_progs == 1 && child->group) {
+	if (pi->num_progs == 1 && child->group) {
 		int rcode;
 		debug_printf("non-subshell grouping\n");
 		rcode = run_list_real(child->group);
@@ -1627,11 +1629,22 @@ static int run_pipe_real(struct pipe *pi)
 		}
 		if (child->sp) {
 			char * str = NULL;
+#ifdef __U_BOOT__
+			int rcode;
+#endif
 
 			str = make_string(child->argv + i,
 					  child->argv_nonnull + i);
+#ifdef __U_BOOT__
+			rcode = parse_string_outer_raw(str,
+					FLAG_EXIT_FROM_LOOP | FLAG_REPARSING);
+			free(str);
+			if (rcode == -2)
+				return -2;
+#else
 			parse_string_outer(str, FLAG_EXIT_FROM_LOOP | FLAG_REPARSING);
 			free(str);
+#endif
 			return last_return_code;
 		}
 #ifndef __U_BOOT__
@@ -1669,8 +1682,22 @@ static int run_pipe_real(struct pipe *pi)
 			return -1;
 		}
 		/* Process the command */
-		return cmd_process(flag, child->argc - i, child->argv + i,
-				   &flag_repeat, NULL);
+		{
+			int rcode = cmd_process(flag, child->argc - i,
+						child->argv + i,
+						&flag_repeat, NULL);
+			/*
+			 * 只有 cmd_process（do_exit）会返回 <= -2 的编码值 -r - 2；
+			 * 在此一次性解出退出码写入 last_return_code，向上只传哨兵 -2，
+			 * 使嵌套组（child->group）与变量重解析（child->sp）统一透传 -2
+			 * 而不被外层 run_list_real 覆写退出码。
+			 */
+			if (rcode < -1) {
+				last_return_code = -(unsigned int)rcode - 2;
+				return -2;
+			}
+			return rcode;
+		}
 #endif
 	}
 #ifndef __U_BOOT__
@@ -1757,6 +1784,9 @@ static int run_list_real(struct pipe *pi)
 	char *save_name = NULL;
 	char **list = NULL;
 	char **save_list = NULL;
+#ifdef __U_BOOT__
+	struct pipe *for_pipe = NULL;
+#endif
 	struct pipe *rpipe;
 	int flag_rep = 0;
 #ifndef __U_BOOT__
@@ -1796,7 +1826,8 @@ static int run_list_real(struct pipe *pi)
 				/* check Ctrl-C */
 				ctrlc();
 				if ((had_ctrlc())) {
-					return 1;
+					rcode = 1;
+					goto cleanup_for;
 				}
 #endif
 				flag_restore = 0;
@@ -1826,6 +1857,9 @@ static int run_list_real(struct pipe *pi)
 					pi->progs->argv[0]);
 				save_list = list;
 				save_name = pi->progs->argv[0];
+#ifdef __U_BOOT__
+				for_pipe = pi;
+#endif
 				pi->progs->argv[0] = NULL;
 				flag_rep = 1;
 			}
@@ -1833,6 +1867,9 @@ static int run_list_real(struct pipe *pi)
 				free(pi->progs->argv[0]);
 				free(save_list);
 				list = NULL;
+#ifdef __U_BOOT__
+				for_pipe = NULL;
+#endif
 				flag_rep = 0;
 				pi->progs->argv[0] = save_name;
 #ifndef __U_BOOT__
@@ -1893,10 +1930,8 @@ static int run_list_real(struct pipe *pi)
 		}
 		last_return_code=rcode;
 #else
-		if (rcode < -1) {
-			last_return_code = -rcode - 2;
-			return -2;	/* exit */
-		}
+		if (rcode == -2)
+			goto cleanup_for;	/* exit: 退出码已由 run_pipe_real 写入 last_return_code */
 		last_return_code = rcode;
 #endif
 #ifndef __U_BOOT__
@@ -1915,6 +1950,17 @@ static int run_list_real(struct pipe *pi)
 		checkjobs(NULL);
 #endif
 	}
+#ifdef __U_BOOT__
+cleanup_for:
+	/* 提前退出或 Ctrl-C 中断时回收 for 展开的列表与未消费元素，并还原 argv[0] 供 free_pipe_list 释放 */
+	if (list) {
+		free(for_pipe->progs->argv[0]);
+		while (*list)
+			free(*list++);
+		free(save_list);
+		for_pipe->progs->argv[0] = save_name;
+	}
+#endif
 	return rcode;
 }
 
@@ -3253,13 +3299,18 @@ static int parse_stream_outer(struct in_str *inp, int flag)
 
 #ifndef __U_BOOT__
 static int parse_string_outer(const char *s, int flag)
-#else
-int parse_string_outer(const char *s, int flag)
-#endif	/* __U_BOOT__ */
 {
 	struct in_str input;
 	int rcode;
-#ifdef __U_BOOT__
+	setup_string_in_str(&input, s);
+	rcode = parse_stream_outer(&input, flag);
+	return rcode == -2 ? last_return_code : rcode;
+}
+#else
+static int parse_string_outer_raw(const char *s, int flag)
+{
+	struct in_str input;
+	int rcode;
 	char *p = NULL;
 	if (!s)
 		return 1;
@@ -3272,16 +3323,19 @@ int parse_string_outer(const char *s, int flag)
 		setup_string_in_str(&input, p);
 		rcode = parse_stream_outer(&input, flag);
 		free(p);
-		return rcode == -2 ? last_return_code : rcode;
-	} else {
-#endif
-	setup_string_in_str(&input, s);
-	rcode = parse_stream_outer(&input, flag);
-	return rcode == -2 ? last_return_code : rcode;
-#ifdef __U_BOOT__
+		return rcode;
 	}
-#endif
+	setup_string_in_str(&input, s);
+	return parse_stream_outer(&input, flag);
 }
+
+int parse_string_outer(const char *s, int flag)
+{
+	int rcode = parse_string_outer_raw(s, flag);
+
+	return rcode == -2 ? last_return_code : rcode;
+}
+#endif	/* __U_BOOT__ */
 
 #ifndef __U_BOOT__
 static int parse_file_outer(FILE *f)
