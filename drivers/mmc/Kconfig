@@ -328,6 +328,14 @@ config NEXELL_DWMMC
 	depends on PINCTRL_NEXELL
 	default y
 
+config MMC_MESON_MX_SDIO
+	bool "Meson6/Meson8/Meson8b SDIO/MMC controller support"
+	depends on ARCH_MESON && DM_MMC
+	select BOUNCE_BUFFER
+	select MISC
+	help
+	  启用晶晨 Meson6/Meson8/Meson8b（32 位）SDIO/MMC 控制器驱动（支持 SD 卡槽与 4-bit eMMC）。
+
 config MMC_MESON_GX
 	bool "Meson GX EMMC controller support"
 	depends on ARCH_MESON
