@@ -743,11 +743,12 @@ static int spl_sdio_cmd(uint32_t send, uint32_t arg, uint32_t ext, uint32_t time
 
 static int spl_sdio_wait_card_ready(void)
 {
-	int i;
+	uint32_t start = rd32(P_ISA_TIMERE);
 
-	for (i = 0; i < 200; i++) {
+	/* 统一 500 ms 总截止（实机 eMMC CMD6 < 2 ms），确保失败路径在 7.68 s 看门狗前完成回退与恢复 */
+	while ((uint32_t)(rd32(P_ISA_TIMERE) - start) < 500000u) {
 		uint32_t resp;
-		if (!spl_sdio_cmd((45u << 8) | (0x40u + 13u), 1u << 16, 0u, 200000, 0)) {
+		if (!spl_sdio_cmd((45u << 8) | (0x40u + 13u), 1u << 16, 0u, 50000, 0)) {
 			wr32(P_SDIO_MULT_CONFIG, 2u | BIT(8));
 			resp = rd32(P_CMD_ARGUMENT);
 			/* 拒绝 SWITCH_ERROR（BIT7）或其它卡错误位，且要求 READY_FOR_DATA + TRAN(4) */
@@ -791,9 +792,11 @@ static int spl_sdio_read_boot0(uint32_t dst_addr, uint32_t byte_off, uint32_t by
 	wr32(P_SDIO_MULT_CONFIG, 2u);
 	udelay_spl(200);
 
-	/* 显式切 PARTITION_CONFIG=0x09（保留 boot0 启动使能 + 访问 boot0） */
-	if (spl_sdio_switch_extcsd(0x03b30900u))
+	/* 显式切 PARTITION_CONFIG=0x09（保留 boot0 启动使能 + 访问 boot0）；即使响应异常也尝试恢复 user 分区 */
+	if (spl_sdio_switch_extcsd(0x03b30900u)) {
+		spl_sdio_switch_extcsd(0x03b30800u);
 		return -10;
+	}
 
 	/* 切 4-bit 总线宽度（EXT_CSD[183]=1）；若失败则显式确认卡端切回 1-bit 后再读 */
 	if (!spl_sdio_switch_extcsd(0x03b70100u)) {
