@@ -11,7 +11,9 @@
 #define LOG_CATEGORY	LOGC_BOOT
 
 #include <bootstage.h>
+#include <fdt_support.h>
 #include <hang.h>
+#include <lmb.h>
 #include <log.h>
 #include <malloc.h>
 #include <sort.h>
@@ -260,6 +262,30 @@ static uint32_t print_time_record(struct bootstage_record *rec, uint32_t prev)
 }
 
 #ifdef CONFIG_OF_LIBFDT
+/*
+ * /bootstage 连同全部记录在设备树里最多占的字节数：节点自己（开始、结束两个标签与名字），每条记录一个子节点（两个标签、十进制序号作名字、name 字符串属性、一格的 mark 或 accum 属性），加上字符串区里的三个属性名。
+ */
+static int bootstage_fdt_space(const struct bootstage_data *data)
+{
+	int size = 2 * FDT_TAGSIZE + ALIGN(sizeof("bootstage"), FDT_TAGSIZE) +
+		   sizeof("name") + sizeof("mark") + sizeof("accum");
+	char buf[20];
+	uint i;
+
+	for (i = 0; i < data->rec_count; i++) {
+		const char *name = get_record_name(buf, sizeof(buf),
+						   &data->record[i]);
+
+		size += 2 * FDT_TAGSIZE +
+			ALIGN(sizeof("4294967295"), FDT_TAGSIZE) +
+			2 * sizeof(struct fdt_property) +
+			ALIGN(strlen(name) + 1, FDT_TAGSIZE) +
+			ALIGN(sizeof(fdt32_t), FDT_TAGSIZE);
+	}
+
+	return size;
+}
+
 /**
  * Add all bootstage timings to a device tree.
  *
@@ -272,10 +298,27 @@ static int add_bootstages_devicetree(struct fdt_header *blob)
 	int bootstage;
 	char buf[20];
 	int recnum;
+	int space;
 	int i;
 
 	if (!blob)
 		return 0;
+
+	/*
+	 * bootm 在 image_setup_libfdt 末尾把设备树缩到最小（fdt_shrink_to_minimum：totalsize 只到内容之后的那个 4 KiB 页尾），bootm_final 之后才调到这里，剩下的那点空间可能装不下整张表：
+	 * 子节点加不进去时下面的循环直接 break（表被截掉、不报错），属性加不进去时才打印失败，缺的都是最早的那几条（记录是倒序加的）。
+	 * 先按上限原地扩一次。扩出来的那一段先在 LMB 里登记：它通常落在 boot_relocate_fdt 按 CONFIG_SYS_FDT_PAD 多留、image_setup_libfdt 缩小时又还回去的那段里；
+	 * 登记不上（那段已分给 ramdisk 一类、或不在可用内存里）就整张表都不加，免得压坏别的东西。
+	 */
+	space = bootstage_fdt_space(data);
+	if (CONFIG_IS_ENABLED(LMB)) {
+		phys_addr_t end = map_to_sysmem(blob) + fdt_totalsize(blob);
+
+		if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &end, space, LMB_NONE))
+			return -ENOSPC;
+	}
+	if (fdt_increase_size(blob, space))
+		return -ENOSPC;
 
 	/*
 	 * Create the node for bootstage.
