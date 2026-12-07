@@ -139,10 +139,15 @@ static void hsan_usb_power_on(struct xhci_hsan_priv *priv)
 
 static void hsan_usb_power_off(struct xhci_hsan_priv *priv)
 {
-	if (priv->is_usb3)
+	if (priv->is_usb3) {
 		clrbits_le32(priv->fastio + FASTIO_RST_USB3, BIT(7) | BIT(9));
-	else
+		(void)readl(priv->fastio + FASTIO_RST_USB3);
+	} else {
 		clrbits_le32(priv->fastio + FASTIO_RST_USB2, BIT(4) | BIT(6));
+		(void)readl(priv->fastio + FASTIO_RST_USB2);
+	}
+	dsb();
+	udelay(20);
 }
 
 static void __iomem *hsan_usb_map_name(struct udevice *dev, const char *name)
@@ -222,8 +227,15 @@ static int xhci_hsan_remove(struct udevice *dev)
 		ret = xhci_deregister(dev);
 		hsan_usb_power_off(priv);
 	} else {
+		/* 在置位 APB 复位前缓存 cr_hcsparams2，避免 xhci_cleanup 释放 scratchpad 时再读已复位控制器 */
+		struct xhci_hccr cached_hccr;
+
+		memset(&cached_hccr, 0, sizeof(cached_hccr));
+		cached_hccr.cr_hcsparams2 = xhci_readl(&hccr->cr_hcsparams2);
 		hsan_usb_power_off(priv);
+		priv->ctrl.hccr = &cached_hccr;
 		xhci_cleanup(&priv->ctrl);
+		priv->ctrl.hccr = NULL;
 	}
 	return ret;
 }

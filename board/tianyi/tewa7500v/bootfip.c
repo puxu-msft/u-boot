@@ -18,7 +18,9 @@
 #include <env.h>
 #include <fdt_support.h>
 #include <image.h>
+#include <malloc.h>
 #include <mtd.h>
+#include <linux/bitops.h>
 #include <linux/libfdt.h>
 #include <linux/mtd/mtd.h>
 #include <linux/string.h>
@@ -29,6 +31,18 @@
 #define FIP_MAX_ENTRIES		16
 #define FIP_HEADER_PROBE_SIZE	0x1000U
 
+#define DT_TABLE_MAGIC		0xd7b7ab1eU
+#define DTBO_MAX_ENTRIES	64U
+#define DTBO_MERGED_MAX_SIZE	0x20000U
+
+#define ATAG_CORE_TAG		0x54410001U
+#define ATAG_CONSOLE_TAG	0x54410006U
+#define ATAG_FLASH_TAG		0x5441000aU
+#define ATAG_CONSOLE_PL011	0x11U
+#define ATAG_CONSOLE_DW8250	0x8250U
+#define HSAN_ATAG_MIN_ROOM	0x400U
+#define HSAN_NAND_NAME_LEN	64U
+
 #define BL31_LOAD_ADDR		0x8e400000UL
 #define BL_PARAMS_ADDR		0x8e4ff400UL
 #define BL32_EP_ADDR		0x8e4ff800UL
@@ -37,6 +51,40 @@
 
 #define SPSR_AARCH32_SVC	0x1d3U
 #define SPSR_AARCH64_EL2H	0x3c9U
+
+struct dt_table_header {
+	__be32 magic;
+	__be32 total_size;
+	__be32 header_size;
+	__be32 dt_entry_size;
+	__be32 dt_entry_count;
+	__be32 dt_entries_offset;
+	__be32 page_size;
+	__be32 version;
+} __packed;
+
+struct dt_table_entry {
+	__be32 dt_size;
+	__be32 dt_offset;
+	__be32 id;
+	__be32 rev;
+	__be32 custom[4];
+} __packed;
+
+/* 对照原厂 uboota 0x80139490 与 hi_flash.ko hi_nand_probe+0x1cc8 的 56 B 头结构 */
+struct hsan_nand_atag_info {
+	u32 numchips;
+	u32 chipsize;
+	u32 erasesize;
+	u32 writesize;
+	u32 oobsize;
+	u32 page_shift;
+	u32 erase_shift;
+	u32 bbt_erase_shift;
+	u32 bbt_len;
+	u32 ecctype;
+	u32 reserved[4];
+} __packed;
 
 struct fip_toc_header {
 	u32 name;
@@ -165,6 +213,336 @@ static int parse_fip_toc(const u8 *buf, u64 avail_size,
 	return 0;
 }
 
+/*
+ * 若 FDT[0] 紧跟 Android DTBO 表（magic 0xd7b7ab1e），按 board_id/vendor_id 匹配并合入覆盖层
+ * （对照原厂 uboota 0x8013632c，缺省 board_id=13, vendor_id="scty"）。
+ * 返回值：0=无 DTBO 表；1=合入成功（*out_merged 非空，调用方负责 free）；<0=有表但损坏/未匹配/合入失败。
+ */
+static int hsan_merge_dtbo(const void *fdt0, u32 fdt0_size, u64 tail_avail,
+			   void **out_merged)
+{
+	const struct dt_table_header *hdr;
+	const u8 *dtbo_base = (const u8 *)fdt0 + fdt0_size;
+	u32 total_sz, hdr_sz, ent_sz, ent_cnt, ent_off;
+	u32 want_bid = (u32)env_get_ulong("board_id", 10, 13);
+	const char *want_vid = env_get("vendor_id");
+	size_t want_vid_len;
+	void *merged = NULL;
+	u32 i;
+
+	*out_merged = NULL;
+	if (!want_vid || !want_vid[0])
+		want_vid = "scty";
+	want_vid_len = strlen(want_vid);
+
+	if (tail_avail < sizeof(*hdr))
+		return 0;
+
+	hdr = (const struct dt_table_header *)dtbo_base;
+	if (be32_to_cpu(hdr->magic) != DT_TABLE_MAGIC)
+		return 0;
+
+	total_sz = be32_to_cpu(hdr->total_size);
+	hdr_sz = be32_to_cpu(hdr->header_size);
+	ent_sz = be32_to_cpu(hdr->dt_entry_size);
+	ent_cnt = be32_to_cpu(hdr->dt_entry_count);
+	ent_off = be32_to_cpu(hdr->dt_entries_offset);
+
+	if (total_sz > tail_avail || hdr_sz != sizeof(*hdr) ||
+	    ent_sz != sizeof(struct dt_table_entry) ||
+	    ent_cnt == 0 || ent_cnt > DTBO_MAX_ENTRIES ||
+	    !range_within(ent_off, (u64)ent_cnt * ent_sz, total_sz)) {
+		printf("bootfip: invalid DTBO table header (cnt=%u total=0x%x)\n",
+		       ent_cnt, total_sz);
+		return -EINVAL;
+	}
+
+	for (i = 0; i < ent_cnt; i++) {
+		const struct dt_table_entry *ent =
+			(const struct dt_table_entry *)(dtbo_base + ent_off + i * ent_sz);
+		u32 d_off = be32_to_cpu(ent->dt_offset);
+		u32 d_sz = be32_to_cpu(ent->dt_size);
+		const __be32 *bid_prop;
+		const char *vid_prop;
+		int bid_len = 0, vid_len = 0, ret;
+		void *ov_copy;
+
+		if (d_sz < sizeof(struct fdt_header) || d_sz > DTBO_MERGED_MAX_SIZE ||
+		    !range_within(d_off, d_sz, total_sz))
+			continue;
+
+		/* 先拷贝到 8 字节对齐缓冲再做 libfdt 校验，兼容原厂表中仅 4 字节对齐的条目 */
+		ov_copy = memalign(8, d_sz);
+		if (!ov_copy)
+			return -ENOMEM;
+		memcpy(ov_copy, dtbo_base + d_off, d_sz);
+
+		if (fdt_check_full(ov_copy, d_sz) != 0) {
+			free(ov_copy);
+			continue;
+		}
+
+		bid_prop = fdt_getprop(ov_copy, 0, "board_id", &bid_len);
+		vid_prop = fdt_getprop(ov_copy, 0, "vendor_id", &vid_len);
+		if (!bid_prop || bid_len != sizeof(__be32) || !vid_prop ||
+		    vid_len != (int)(want_vid_len + 1) ||
+		    be32_to_cpu(*bid_prop) != want_bid ||
+		    memcmp(vid_prop, want_vid, want_vid_len + 1) != 0) {
+			free(ov_copy);
+			continue;
+		}
+
+		merged = memalign(8, DTBO_MERGED_MAX_SIZE);
+		if (!merged) {
+			free(ov_copy);
+			return -ENOMEM;
+		}
+		ret = fdt_open_into(fdt0, merged, DTBO_MERGED_MAX_SIZE);
+		if (!ret)
+			ret = fdt_overlay_apply(merged, ov_copy);
+		if (!ret)
+			ret = fdt_pack(merged);
+		free(ov_copy);
+		if (ret) {
+			printf("bootfip: DTBO[%u] apply failed (%d)\n", i, ret);
+			free(merged);
+			return ret;
+		}
+		printf("bootfip: applied DTBO[%u] (board_id=%u vendor_id=%s, FDT %u -> %u B)\n",
+		       i, want_bid, want_vid, fdt0_size, fdt_totalsize(merged));
+		*out_merged = merged;
+		return 1;
+	}
+
+	printf("bootfip: no DTBO matched board_id=%u vendor_id=%s\n",
+	       want_bid, want_vid);
+	return -ENOENT;
+}
+
+static bool hsan_fdt_decode_reg(const void *fdt, int node, u64 *out_base, u64 *out_size)
+{
+	int parent = fdt_parent_offset(fdt, node);
+	int ac, sc, len = 0;
+	const __be32 *reg;
+
+	if (parent < 0)
+		return false;
+	ac = fdt_address_cells(fdt, parent);
+	sc = fdt_size_cells(fdt, parent);
+	if ((ac != 1 && ac != 2) || (sc != 1 && sc != 2))
+		return false;
+
+	reg = fdt_getprop(fdt, node, "reg", &len);
+	if (!reg || len < (ac + sc) * (int)sizeof(__be32))
+		return false;
+
+	*out_base = (ac == 2) ? (((u64)be32_to_cpu(reg[0]) << 32) | be32_to_cpu(reg[1]))
+			      : be32_to_cpu(reg[0]);
+	*out_size = (sc == 2) ? (((u64)be32_to_cpu(reg[ac]) << 32) | be32_to_cpu(reg[ac + 1]))
+			      : be32_to_cpu(reg[ac]);
+	return true;
+}
+
+struct hsan_atag_plan {
+	bool enabled;
+	u64 atag_addr;
+	u32 console_base;
+	u32 console_type;
+	struct hsan_nand_atag_info nand_info;
+	u8 *bbt;
+	u32 bbt_len;
+	u32 bad_cnt;
+	u32 flash_payload_len;
+	u32 flash_tag_words;
+	u32 total_bytes;
+};
+
+/*
+ * 预校验并组装海思原厂内核 hi_flash.ko 所需的 flashinfo_reserved ATAG（不写目标内存，
+ * 任一校验或坏块扫描错误即在改写 BL31/BL33 前干净失败）。
+ */
+static int hsan_prepare_flashinfo_atags(const void *fdt, ulong ih_ep, u64 bl33_len,
+					u64 bl32_pc, u64 bl32_len,
+					struct hsan_atag_plan *plan)
+{
+	int node, off_len = 0;
+	const __be32 *off_prop;
+	u64 res_base = 0, res_size = 0, atag_off, room;
+	const char *con_path;
+	struct mtd_info *mtd;
+	u32 chipsize, erase_shift, page_shift, num_blks, bbt_len, payload_len, tag_words;
+	u32 total_bytes, blk;
+
+	memset(plan, 0, sizeof(*plan));
+	node = fdt_node_offset_by_compatible(fdt, -1, "hsan,flashinfo_reserved");
+	if (node < 0)
+		return 0;
+
+	if (!hsan_fdt_decode_reg(fdt, node, &res_base, &res_size)) {
+		printf("bootfip: invalid hsan,flashinfo_reserved reg\n");
+		return -EINVAL;
+	}
+	off_prop = fdt_getprop(fdt, node, "atag-offset", &off_len);
+	if (!off_prop || off_len != sizeof(__be32)) {
+		printf("bootfip: invalid hsan,flashinfo_reserved atag-offset\n");
+		return -EINVAL;
+	}
+	atag_off = be32_to_cpu(*off_prop);
+	if (atag_off >= res_size || res_size - atag_off < HSAN_ATAG_MIN_ROOM) {
+		printf("bootfip: flashinfo_reserved room too small\n");
+		return -EINVAL;
+	}
+
+	plan->atag_addr = res_base + atag_off;
+	room = res_size - atag_off;
+	if ((plan->atag_addr & 0x3) != 0 ||
+	    plan->atag_addr < 0x80000000ULL ||
+	    plan->atag_addr + room > 0x90000000ULL) {
+		printf("bootfip: flashinfo ATAG 0x%llx outside DRAM or unaligned\n",
+		       (unsigned long long)plan->atag_addr);
+		return -EINVAL;
+	}
+
+	plan->console_base = 0x10119000U;
+	plan->console_type = ATAG_CONSOLE_PL011;
+	con_path = fdt_get_alias(fdt, "console");
+	if (con_path) {
+		int cnode = fdt_path_offset(fdt, con_path);
+
+		if (cnode >= 0) {
+			u64 cbase = 0, csize = 0;
+
+			if (hsan_fdt_decode_reg(fdt, cnode, &cbase, &csize))
+				plan->console_base = (u32)cbase;
+			if (fdt_node_check_compatible(fdt, cnode, "arm,pl011") == 0)
+				plan->console_type = ATAG_CONSOLE_PL011;
+			else if (fdt_node_check_compatible(fdt, cnode, "snps,dw-apb-uart") == 0)
+				plan->console_type = ATAG_CONSOLE_DW8250;
+		}
+	}
+
+	mtd_probe_devices();
+	mtd = get_mtd_device_nm("spi-nand0");
+	if (IS_ERR_OR_NULL(mtd)) {
+		printf("bootfip: spi-nand0 unavailable for flashinfo ATAG\n");
+		return -ENODEV;
+	}
+	if (!mtd->erasesize || !mtd->writesize || mtd->size == 0 || mtd->size > 0xffffffffULL) {
+		printf("bootfip: invalid spi-nand0 geometry\n");
+		put_mtd_device(mtd);
+		return -EINVAL;
+	}
+
+	chipsize = (u32)mtd->size;
+	erase_shift = fls(mtd->erasesize) - 1;
+	page_shift = fls(mtd->writesize) - 1;
+	num_blks = chipsize >> erase_shift;
+	bbt_len = num_blks >> 2;
+	payload_len = sizeof(struct hsan_nand_atag_info) + bbt_len + HSAN_NAND_NAME_LEN;
+	tag_words = ((payload_len + 10U) >> 2) + 1U;
+	/* ATAG_CORE(5w) + ATAG_CONSOLE(4w) + ATAG_FLASH(tag_words) + ATAG_NONE(2w) */
+	total_bytes = (5U + 4U + tag_words + 2U) * 4U;
+
+	if (total_bytes > room ||
+	    ranges_overlap(plan->atag_addr, total_bytes, ih_ep, bl33_len) ||
+	    ranges_overlap(plan->atag_addr, total_bytes, BL31_LOAD_ADDR,
+			   BL31_REGION_END - BL31_LOAD_ADDR) ||
+	    ranges_overlap(plan->atag_addr, total_bytes, bl32_pc, bl32_len)) {
+		printf("bootfip: flashinfo ATAG [0x%llx, +0x%x) overlaps payload or exceeds reserved area\n",
+		       (unsigned long long)plan->atag_addr, total_bytes);
+		put_mtd_device(mtd);
+		return -ENOSPC;
+	}
+
+	plan->bbt = calloc(1, bbt_len);
+	if (!plan->bbt) {
+		put_mtd_device(mtd);
+		return -ENOMEM;
+	}
+	for (blk = 0; blk < num_blks; blk++) {
+		u64 off = (u64)blk * mtd->erasesize;
+		int bad = mtd_block_isbad(mtd, off);
+
+		if (bad < 0) {
+			printf("bootfip: spi-nand0 block_isbad error %d at 0x%llx\n",
+			       bad, (unsigned long long)off);
+			free(plan->bbt);
+			plan->bbt = NULL;
+			put_mtd_device(mtd);
+			return bad;
+		}
+		if (bad > 0) {
+			plan->bbt[blk >> 2] |= (u8)(0x3U << ((blk & 3U) * 2U));
+			plan->bad_cnt++;
+		}
+	}
+
+	plan->nand_info.numchips = 1;
+	plan->nand_info.chipsize = chipsize;
+	plan->nand_info.erasesize = mtd->erasesize;
+	plan->nand_info.writesize = mtd->writesize;
+	plan->nand_info.oobsize = mtd->oobsize;
+	plan->nand_info.page_shift = page_shift;
+	plan->nand_info.erase_shift = erase_shift;
+	plan->nand_info.bbt_erase_shift = erase_shift;
+	plan->nand_info.bbt_len = bbt_len;
+	plan->nand_info.ecctype = mtd->ecc_strength >> 2;
+	plan->bbt_len = bbt_len;
+	plan->flash_payload_len = payload_len;
+	plan->flash_tag_words = tag_words;
+	plan->total_bytes = total_bytes;
+	plan->enabled = true;
+	put_mtd_device(mtd);
+	return 0;
+}
+
+static void hsan_emit_flashinfo_atags(const struct hsan_atag_plan *plan)
+{
+	u32 *p;
+	u8 *base_u8, *bbt_dst;
+	char *name_dst;
+
+	if (!plan->enabled)
+		return;
+
+	memset((void *)(uintptr_t)plan->atag_addr, 0, plan->total_bytes);
+	p = (u32 *)(uintptr_t)plan->atag_addr;
+
+	/* 1. ATAG_CORE */
+	p[0] = 5;
+	p[1] = ATAG_CORE_TAG;
+	p += 5;
+
+	/* 2. ATAG_CONSOLE (0x54410006) */
+	p[0] = 4;
+	p[1] = ATAG_CONSOLE_TAG;
+	p[2] = plan->console_base;
+	p[3] = plan->console_type;
+	p += 4;
+
+	/* 3. ATAG_FLASH (0x5441000a) */
+	base_u8 = (u8 *)p;
+	base_u8[8] = 0;
+	base_u8[9] = 0;
+	memcpy(base_u8 + 10, &plan->nand_info, sizeof(plan->nand_info));
+	bbt_dst = base_u8 + 10 + sizeof(plan->nand_info);
+	memcpy(bbt_dst, plan->bbt, plan->bbt_len);
+	name_dst = (char *)(bbt_dst + plan->bbt_len);
+	strlcpy(name_dst, "GD5F2GM7UEYIGR", HSAN_NAND_NAME_LEN);
+	base_u8[10 + plan->flash_payload_len] = 0;
+	p[0] = plan->flash_tag_words;
+	p[1] = ATAG_FLASH_TAG;
+	p += plan->flash_tag_words;
+
+	/* 4. ATAG_NONE */
+	p[0] = 0;
+	p[1] = 0;
+
+	printf("bootfip: wrote flashinfo ATAG @ 0x%llx (%u B, chip=%u MiB, bbt=%u B, bad=%u)\n",
+	       (unsigned long long)plan->atag_addr, plan->total_bytes,
+	       plan->nand_info.chipsize >> 20, plan->bbt_len, plan->bad_cnt);
+}
+
 static int bootfip_mem(ulong fip_addr, u64 fip_size)
 {
 	const u8 *fip_buf = (const u8 *)(uintptr_t)fip_addr;
@@ -172,13 +550,18 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 	struct hsan_bl_params *params;
 	struct hsan_ep_info *ep32, *ep33;
 	const struct legacy_img_hdr *uhdr;
-	u64 needed_end, copy_size, dtb_off_in_bl33;
-	u32 ih_size, ih_ep, dtb_size;
+	u64 needed_end, copy_size, dtb_off_in_bl33, tail_avail, final_copy_size;
+	u32 ih_size, ih_ep, dtb_size, final_dtb_size;
 	uintptr_t src_payload, src_dtb, reloc_dtb;
+	void *merged_dtb = NULL;
+	struct hsan_atag_plan atag_plan;
 	u64 bl32_pc = 0, bl32_len = 0;
 	const u8 *bl32_src = NULL;
 	u32 bl32_arg0 = 0;
+	int ret;
 	void (*bl31_entry)(ulong params_addr, ulong dtb_addr);
+
+	memset(&atag_plan, 0, sizeof(atag_plan));
 
 	if (fip_size == 0) {
 		printf("bootfip: missing loaded image size (pass [size] or set filesize)\n");
@@ -233,16 +616,26 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 		return CMD_RET_FAILURE;
 	}
 
+	tail_avail = e_bl33->size - (dtb_off_in_bl33 + dtb_size);
+	ret = hsan_merge_dtbo((const void *)src_dtb, dtb_size, tail_avail, &merged_dtb);
+	if (ret < 0)
+		return CMD_RET_FAILURE;
+	final_dtb_size = merged_dtb ? fdt_totalsize(merged_dtb) : dtb_size;
+	final_copy_size = (u64)ih_size + final_dtb_size;
+
 	reloc_dtb = (uintptr_t)ih_ep + ih_size;
-	if ((reloc_dtb & 0x3) != 0) {
-		printf("bootfip: unaligned relocated DTB 0x%lx\n", (ulong)reloc_dtb);
+	if ((reloc_dtb & 0x7) != 0) {
+		printf("bootfip: relocated DTB 0x%lx not 8-byte aligned\n", (ulong)reloc_dtb);
+		free(merged_dtb);
 		return CMD_RET_FAILURE;
 	}
 
 	/* 校验 BL33 目的区与 BL31/参数区不重叠 */
-	if (ranges_overlap(ih_ep, copy_size, BL31_LOAD_ADDR, BL31_REGION_END - BL31_LOAD_ADDR)) {
+	if (ranges_overlap(ih_ep, final_copy_size, BL31_LOAD_ADDR,
+			   BL31_REGION_END - BL31_LOAD_ADDR)) {
 		printf("bootfip: BL33 target [0x%x, +0x%llx) overlaps BL31 region\n",
-		       ih_ep, (unsigned long long)copy_size);
+		       ih_ep, (unsigned long long)final_copy_size);
+		free(merged_dtb);
 		return CMD_RET_FAILURE;
 	}
 
@@ -260,14 +653,24 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 			bl32_arg0 = (op[5] == 0) ? 1 : 0;
 			if (ranges_overlap(bl32_pc, bl32_len, BL31_LOAD_ADDR,
 					   BL31_REGION_END - BL31_LOAD_ADDR) ||
-			    ranges_overlap(bl32_pc, bl32_len, ih_ep, copy_size)) {
+			    ranges_overlap(bl32_pc, bl32_len, ih_ep, final_copy_size)) {
 				printf("bootfip: BL32 target overlaps BL31 or BL33\n");
+				free(merged_dtb);
 				return CMD_RET_FAILURE;
 			}
 		}
 	}
 
-	/* 全部边界校验通过：装填交接参数、拷贝 BL31/BL32/BL33 */
+	/* 在写任何目标内存前预检并构造 flashinfo_reserved ATAG（坏块表扫描出错可安全退回试下一槽） */
+	ret = hsan_prepare_flashinfo_atags(merged_dtb ? merged_dtb : (const void *)src_dtb,
+					   ih_ep, final_copy_size, bl32_pc, bl32_len,
+					   &atag_plan);
+	if (ret) {
+		free(merged_dtb);
+		return CMD_RET_FAILURE;
+	}
+
+	/* 全部边界校验通过：装填交接参数、拷贝 BL31/BL32/BL33 与合入后 FDT */
 	params = (struct hsan_bl_params *)BL_PARAMS_ADDR;
 	ep32 = (struct hsan_ep_info *)BL32_EP_ADDR;
 	ep33 = (struct hsan_ep_info *)BL33_EP_ADDR;
@@ -280,7 +683,7 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 
 	printf("bootfip: BL31 -> 0x%lx (%llu B), BL33 -> 0x%x (%llu B), DTB -> 0x%lx (%u B)\n",
 	       BL31_LOAD_ADDR, (unsigned long long)e_bl31->size,
-	       ih_ep, (unsigned long long)copy_size, (ulong)reloc_dtb, dtb_size);
+	       ih_ep, (unsigned long long)final_copy_size, (ulong)reloc_dtb, final_dtb_size);
 
 	memcpy((void *)BL31_LOAD_ADDR, fip_buf + e_bl31->offset_address, e_bl31->size);
 
@@ -293,13 +696,25 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 
 	ep33->pc = ih_ep;
 	ep33->spsr = (uhdr->ih_arch == IH_ARCH_ARM64) ? SPSR_AARCH64_EL2H : SPSR_AARCH32_SVC;
-	ep33->arg0 = src_dtb;
-	ep33->arg1 = dtb_size;
+	ep33->arg0 = reloc_dtb;
+	ep33->arg1 = final_dtb_size;
 	ep33->arg2 = ih_size;
 	ep33->arg3 = src_payload;
-	ep33->arg4 = copy_size;
+	ep33->arg4 = final_copy_size;
 
-	memmove((void *)(uintptr_t)ih_ep, (const void *)src_payload, copy_size);
+	if (merged_dtb) {
+		memmove((void *)(uintptr_t)ih_ep, (const void *)src_payload, ih_size);
+		memcpy((void *)reloc_dtb, merged_dtb, final_dtb_size);
+		free(merged_dtb);
+		merged_dtb = NULL;
+	} else {
+		/* 无覆盖层时保留单次连续 memmove，避免源/目的重叠装载时破坏紧随内核的 DTB */
+		memmove((void *)(uintptr_t)ih_ep, (const void *)src_payload, final_copy_size);
+	}
+
+	hsan_emit_flashinfo_atags(&atag_plan);
+	free(atag_plan.bbt);
+	atag_plan.bbt = NULL;
 
 	/* 停用所有挂 DM_FLAG_OS_PREPARE 的外设并刷回缓存 */
 	dm_remove_devices_flags(DM_REMOVE_OS_PREPARE);
