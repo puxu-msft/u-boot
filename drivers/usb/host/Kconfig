@@ -36,6 +36,14 @@ config USB_XHCI_DWC3
 	  Say Y or if your system has a Dual Role SuperSpeed
 	  USB controller based on the DesignWare USB3 IP Core.
 
+config USB_XHCI_HSAN
+	bool "HiSilicon HSAN Tiangong0 DWC3 xHCI Host Support"
+	depends on ARCH_HSAN && DM_USB
+	select USB_XHCI_DWC3
+	help
+	  Enable USB3/USB2 xHCI Host controller support for HiSilicon HSAN
+	  Tiangong0 SoCs (upsphy0, usb2phy, usb_ctrl and DesignWare DWC3 xHCI).
+
 config USB_XHCI_DWC3_OF_SIMPLE
 	bool "DesignWare USB3 DRD Generic OF Simple Glue Layer"
 	depends on DM_USB

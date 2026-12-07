@@ -36,6 +36,12 @@ static struct mm_region tiangong0_mem_map[] = {
 		.size = 0,
 		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE,
 	}, {
+		/* BL31（TF-A）保留区 0x8e400000..0x8e500000（按 2 MiB 段映射供 bootfip 装填） */
+		.virt = 0x8e400000UL,
+		.phys = 0x8e400000UL,
+		.size = 0x00200000UL,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE,
+	}, {
 		/* 结束标记 */
 	},
 };

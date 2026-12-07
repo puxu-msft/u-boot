@@ -90,5 +90,54 @@
 			local-mac-address = [ac 01 7a b9 65 40];
 			status = "okay";
 		};
+
+		usb3_xhci: usb@70400000 {
+			compatible = "hsan,tiangong0-xhci";
+			reg = <0x0 0x70400000 0x0 0x100000>,
+			      <0x0 0x11910c00 0x0 0x100>,
+			      <0x0 0x11912000 0x0 0x1000>,
+			      <0x0 0x1191b000 0x0 0x1000>,
+			      <0x0 0x11914000 0x0 0x1000>,
+			      <0x0 0x11940000 0x0 0x1000>;
+			reg-names = "xhci", "ctrl", "u2phy", "fastio", "fastctrl", "ups_pcs";
+			hsan,usb3;
+			status = "okay";
+		};
+
+		usb2_xhci: usb@70500000 {
+			compatible = "hsan,tiangong0-xhci";
+			reg = <0x0 0x70500000 0x0 0x100000>,
+			      <0x0 0x11938c00 0x0 0x100>,
+			      <0x0 0x1193a000 0x0 0x1000>,
+			      <0x0 0x1191b000 0x0 0x1000>;
+			reg-names = "xhci", "ctrl", "u2phy", "fastio";
+			status = "okay";
+		};
+
+		fmc: spi-nand@102a0000 {
+			compatible = "hsan,tiangong0-fmc";
+			reg = <0x0 0x102a0000 0x0 0x1000>,
+			      <0x0 0x10800000 0x0 0x100000>;
+			spi_cs = <1>;
+			status = "okay";
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 { label = "esbc0_a"; reg = <0x00000000 0x00080000>; };
+				partition@1 { label = "uboota";  reg = <0x00080000 0x00100000>; };
+				partition@2 { label = "ubootb";  reg = <0x00180000 0x00100000>; };
+				partition@3 { label = "enva";    reg = <0x00280000 0x00080000>; };
+				partition@4 { label = "envb";    reg = <0x00300000 0x00080000>; };
+				partition@5 { label = "kernela"; reg = <0x00380000 0x00a00000>; };
+				partition@6 { label = "kernelb"; reg = <0x00d80000 0x00a00000>; };
+				partition@7 { label = "rootfsa"; reg = <0x01780000 0x04600000>; };
+				partition@8 { label = "rootfsb"; reg = <0x05d80000 0x04600000>; };
+				partition@9 { label = "pstore";  reg = <0x0a380000 0x00080000>; };
+				partition@10 { label = "ubi";    reg = <0x0a400000 0x05c00000>; };
+			};
+		};
 	};
 };

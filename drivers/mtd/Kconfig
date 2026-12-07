@@ -25,6 +25,14 @@ config MTD_NOR_FLASH
 	help
 	  Enable support for parallel NOR flash.
 
+config MTD_HSAN_FMC
+	bool "HiSilicon HSAN Tiangong0 FMC SPI-NAND (read-only) MTD driver"
+	depends on ARCH_HSAN && DM_MTD
+	help
+	  Read-only SPI-NAND MTD driver for HiSilicon HSAN Tiangong0 FMC
+	  (0x102a0000) supporting hardware 8-bit ECC DMA reads and bad-block
+	  detection while refusing erase/write operations.
+
 config MTD_CONCAT
 	bool "Enable MTD device concatenation"
 	help
