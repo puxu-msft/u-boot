@@ -71,19 +71,33 @@ struct dt_table_entry {
 	__be32 custom[4];
 } __packed;
 
-/* 对照原厂 uboota 0x80139490 与 hi_flash.ko hi_nand_probe+0x1cc8 的 56 B 头结构 */
+/* 对照原厂 uboota 0x80139490 + 0x801208e4 (GD5F2GM7UEYIGR 表项 0x80157360) 与 hi_flash.ko 的 56 B 头结构 */
 struct hsan_nand_atag_info {
-	u32 numchips;
-	u32 chipsize;
-	u32 erasesize;
-	u32 writesize;
-	u32 oobsize;
-	u32 page_shift;
-	u32 erase_shift;
-	u32 bbt_erase_shift;
-	u32 bbt_len;
-	u32 ecctype;
-	u32 reserved[4];
+	u32 options;		/* +0x00: 0x400 (uboota 0x80139758; bit0=0 保持片上 ECC 关闭) */
+	u32 chipsize;		/* +0x04 */
+	u32 erasesize;		/* +0x08 */
+	u32 writesize;		/* +0x0c */
+	u32 oobsize;		/* +0x10 */
+	u32 page_shift;		/* +0x14 */
+	u32 erase_shift;	/* +0x18 */
+	u32 bbt_erase_shift;	/* +0x1c */
+	u32 bbt_len;		/* +0x20 */
+	u32 ecctype;		/* +0x24: 2 (8-bit HW ECC) */
+	u8 read_addr_cycle;	/* +0x28: [x20,#45] = 0x05 */
+	u8 write_addr_cycle;	/* +0x29: [x20,#46] = 0x05 */
+	u8 erase_addr_cycle;	/* +0x2a: [x20,#47] = 0x03 */
+	u8 pad0;		/* +0x2b */
+	u8 read_iftype;		/* +0x2c: [x20,#48] = 0x03 (Quad) */
+	u8 read_cmd;		/* +0x2d: [x20,#49] = 0x6b */
+	u8 read_dummy;		/* +0x2e: [x20,#50] = 0x01 */
+	u8 write_iftype;	/* +0x2f: [x20,#51] = 0x03 (Quad) */
+	u8 write_cmd;		/* +0x30: [x20,#52] = 0x32 */
+	u8 write_dummy;		/* +0x31: [x20,#53] = 0x00 */
+	u8 pad1[2];		/* +0x32..0x33 */
+	u8 unlock_val;		/* +0x34: [x20,#60] = 0x00 */
+	u8 qe_mask;		/* +0x35: [x20,#61] = 0x01 */
+	u8 protect_val;		/* +0x36: [x20,#62] = 0x00 */
+	u8 pad2;		/* +0x37 */
 } __packed;
 
 struct fip_toc_header {
@@ -477,7 +491,7 @@ static int hsan_prepare_flashinfo_atags(const void *fdt, ulong ih_ep, u64 bl33_l
 		}
 	}
 
-	plan->nand_info.numchips = 1;
+	plan->nand_info.options = 0x400U;
 	plan->nand_info.chipsize = chipsize;
 	plan->nand_info.erasesize = mtd->erasesize;
 	plan->nand_info.writesize = mtd->writesize;
@@ -487,6 +501,19 @@ static int hsan_prepare_flashinfo_atags(const void *fdt, ulong ih_ep, u64 bl33_l
 	plan->nand_info.bbt_erase_shift = erase_shift;
 	plan->nand_info.bbt_len = bbt_len;
 	plan->nand_info.ecctype = mtd->ecc_strength >> 2;
+	/* GD5F2GM7UEYIGR Quad 读/写与 QE 位（逐字节核对自原厂 uboota 0x80157360 与 0x801208e4） */
+	plan->nand_info.read_addr_cycle = 5;
+	plan->nand_info.write_addr_cycle = 5;
+	plan->nand_info.erase_addr_cycle = 3;
+	plan->nand_info.read_iftype = 3;
+	plan->nand_info.read_cmd = 0x6b;
+	plan->nand_info.read_dummy = 1;
+	plan->nand_info.write_iftype = 3;
+	plan->nand_info.write_cmd = 0x32;
+	plan->nand_info.write_dummy = 0;
+	plan->nand_info.unlock_val = 0;
+	plan->nand_info.qe_mask = 1;
+	plan->nand_info.protect_val = 0;
 	plan->bbt_len = bbt_len;
 	plan->flash_payload_len = payload_len;
 	plan->flash_tag_words = tag_words;
