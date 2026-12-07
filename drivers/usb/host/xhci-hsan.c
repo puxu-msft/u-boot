@@ -207,22 +207,24 @@ static int xhci_hsan_remove(struct udevice *dev)
 	struct xhci_hccr *hccr = (struct xhci_hccr *)priv->xhci_base;
 	struct xhci_hcor *hcor = (struct xhci_hcor *)((uintptr_t)hccr +
 				    HC_LENGTH(xhci_readl(&hccr->cr_capbase)));
-	u32 sts;
-	int i, ret;
+	u32 sts = 0;
+	int i, ret = 0;
 
-	/* 先显式停运 xHCI 并等待 HCH 置位，超时则先置位 SoC 复位以阻断 DMA 再释放环内存 */
+	/* 先显式停运 xHCI 并等待 HCH 置位（最多 50 ms）；未停则先硬件复位阻断 DMA 再仅释放环内存，避免对已复位控制器再跑 xhci_reset */
 	xhci_writel(&hcor->or_usbcmd, xhci_readl(&hcor->or_usbcmd) & ~CMD_RUN);
-	for (i = 0; i < 160; i++) {
+	for (i = 0; i < 500; i++) {
 		sts = xhci_readl(&hcor->or_usbsts);
 		if (sts & STS_HALT)
 			break;
 		udelay(100);
 	}
-	if (!(sts & STS_HALT))
+	if (sts & STS_HALT) {
+		ret = xhci_deregister(dev);
 		hsan_usb_power_off(priv);
-
-	ret = xhci_deregister(dev);
-	hsan_usb_power_off(priv);
+	} else {
+		hsan_usb_power_off(priv);
+		xhci_cleanup(&priv->ctrl);
+	}
 	return ret;
 }
 
