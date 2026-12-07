@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0+
+/dts-v1/;
+
+/ {
+	model = "Tianyi TEWA-7500V (HiSilicon HSAN Tiangong0)";
+	compatible = "tianyi,tewa-7500v", "hsan,tiangong0";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	cpus {
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x0>;
+		};
+
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x100>;
+		};
+	};
+
+	memory {
+		device_type = "memory";
+		reg = <0x0 0x80200000 0x0 0x0be00000>;
+		u-boot,relocation-limit = <0x0 0x8c000000>;
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		clock-frequency = <10000000>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		uart1: serial@10119000 {
+			compatible = "arm,pl011", "arm,primecell";
+			reg = <0x0 0x10119000 0x0 0x1000>;
+			clock = <100000000>;
+			skip-init;
+			bootph-all;
+			status = "okay";
+		};
+
+		watchdog: watchdog@10128000 {
+			compatible = "snps,dw-wdt";
+			reg = <0x0 0x10128000 0x0 0x1000>;
+			timeout-sec = <30>;
+			bootph-all;
+			status = "okay";
+		};
+	};
+};

@@ -1,0 +1,36 @@
+if ARCH_HSAN
+
+choice
+	prompt "HSAN board select"
+
+config TARGET_TIANYI_TEWA_7500V
+	bool "Tianyi TEWA-7500V (HiSilicon HSAN Tiangong0)"
+	select HSAN_TIANGONG0
+	select POSITION_INDEPENDENT
+	select LINUX_KERNEL_IMAGE_HEADER
+	select ENV_RELOC_GD_ENV_ADDR
+	help
+	  Tianyi TEWA-7500V 10G XG-PON ONT built on the HiSilicon HSAN Tiangong0
+	  dual-core Cortex-A55 SoC with 512 MiB DDR and 256 MiB SPI NAND.
+
+endchoice
+
+config HSAN_TIANGONG0
+	bool
+
+config SYS_VENDOR
+	default "tianyi" if TARGET_TIANYI_TEWA_7500V
+
+config SYS_SOC
+	default "hsan_tiangong0" if HSAN_TIANGONG0
+
+config SYS_BOARD
+	default "tewa7500v" if TARGET_TIANYI_TEWA_7500V
+
+config SYS_CONFIG_NAME
+	default "hsan_tiangong0" if HSAN_TIANGONG0
+
+config LNX_KRNL_IMG_TEXT_OFFSET_BASE
+	default 0x88000000
+
+endif
