@@ -1024,6 +1024,14 @@ config HIGMACV300_ETH
 	  This driver supports HIGMACV300 Ethernet controller found on
 	  HiSilicon SoCs.
 
+config HSAN_PIE_ETH
+	bool "HiSilicon HSAN Tiangong0 PIE v300 + LSW + GEMAC Ethernet"
+	depends on ARCH_HSAN && DM_ETH
+	select SYS_HAS_NONCACHED_MEMORY
+	help
+	  Enable Ethernet support for HiSilicon HSAN Tiangong0 SoC (PIE v300
+	  CPU DMA rings, LSW DP/PFE switch fabric, MDIO0, and GEMAC0-2 LAN ports).
+
 config FSL_ENETC
 	bool "NXP ENETC Ethernet controller"
 	depends on DM_MDIO
