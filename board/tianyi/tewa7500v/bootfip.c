@@ -337,58 +337,93 @@ static int hsan_merge_dtbo(const void *fdt0, u32 fdt0_size, u64 tail_avail,
 /*
  * 交给内核的设备树副本：在 /chosen/bootargs 末尾加 homeiot.bootsrc=<usb|net|flash|unknown> 与
  * homeiot.uboot=<本版 U-Boot 的提交>，撤 TTL 之后在 Linux 里读 /proc/cmdline 就知道这次走的哪一级、跑的哪一版。
- * 来源取 boot_usb/boot_net/boot_flash 设的 boot_source（flash-kernela 记为 flash）；提交取 PLAIN_VERSION 里 -g 之后的部分
- * （setlocalversion 生成，未提交的改动带 -dirty）。返回新分配的副本（调用方 free），失败返回 NULL。
+ * 来源取 boot_usb/boot_net/boot_flash 设的 boot_source（flash-kernela 记为 flash）；提交取 PLAIN_VERSION 里最后一个 -g 之后的部分
+ * （setlocalversion 把 scm 段放在最后，未提交的改动带 -dirty；CONFIG_LOCALVERSION 里也可能有 -g）。
+ * 标记只是诊断：加不上（命令行超长、/chosen 建不出来等）时醒目告警，交未标记的副本照常引导，验证工作流按命令行里缺这两项判出来。
+ * 返回新分配的副本（调用方 free）；只有复制设备树本身失败时返回 NULL。
  */
-#define HSAN_CMDLINE_ROOM	0x200U
+#define HSAN_CMDLINE_MAX	1024U	/* 32 位 ARM 内核的 COMMAND_LINE_SIZE：再长会被内核截断 */
+
+static const char *hsan_uboot_commit(void)
+{
+	const char *p = PLAIN_VERSION, *last = NULL;
+
+	while ((p = strstr(p, "-g"))) {
+		p += 2;
+		last = p;
+	}
+	return last ? last : PLAIN_VERSION;
+}
 
 static void *hsan_mark_cmdline(const void *src)
 {
 	const char *bootsrc = env_get("boot_source");
-	const char *uboot = strstr(PLAIN_VERSION, "-g");
 	const char *old;
-	char line[1024];
+	char mark[96];
+	char *line;
 	void *fdt;
-	u32 size = fdt_totalsize(src) + HSAN_CMDLINE_ROOM;
-	int node, len = 0, ret;
+	u32 size;
+	size_t mlen;
+	int node, len = 0, olen, ret;
 
-	uboot = uboot ? uboot + 2 : PLAIN_VERSION;
 	if (!bootsrc || !bootsrc[0])
 		bootsrc = "unknown";
 	else if (!strncmp(bootsrc, "flash", 5))
 		bootsrc = "flash";
+	snprintf(mark, sizeof(mark), "homeiot.bootsrc=%.16s homeiot.uboot=%.40s", bootsrc, hsan_uboot_commit());
+	mlen = strlen(mark);
 
+	/* 留白：这一段标记，加上 /chosen 与 bootargs 本来没有时新建节点、属性与属性名的开销 */
+	size = fdt_totalsize(src) + mlen + 128;
 	fdt = memalign(8, size);
 	if (!fdt)
 		return NULL;
 	ret = fdt_open_into(src, fdt, size);
-	node = ret ? ret : fdt_path_offset(fdt, "/chosen");
+	if (ret) {
+		printf("bootfip: device tree copy failed (%d)\n", ret);
+		free(fdt);
+		return NULL;
+	}
+
+	node = fdt_path_offset(fdt, "/chosen");
 	if (node == -FDT_ERR_NOTFOUND)
 		node = fdt_add_subnode(fdt, 0, "chosen");
 	if (node < 0) {
-		printf("bootfip: /chosen unavailable (%d)\n", node);
-		free(fdt);
-		return NULL;
+		ret = node;
+		goto unmarked;
 	}
+	/* bootargs 在属性长度之内未必以 NUL 结尾，按 strnlen 取 */
 	old = fdt_getprop(fdt, node, "bootargs", &len);
-	if (!old || len <= 1)
-		old = "";
-	len = snprintf(line, sizeof(line), "%s%shomeiot.bootsrc=%s homeiot.uboot=%s",
-		       old, old[0] ? " " : "", bootsrc, uboot);
-	if (len >= (int)sizeof(line)) {
-		printf("bootfip: bootargs too long to mark (%d B)\n", len);
-		free(fdt);
-		return NULL;
+	olen = old && len > 0 ? strnlen(old, len) : 0;
+	if (olen + 1 + mlen >= HSAN_CMDLINE_MAX) {
+		ret = -E2BIG;
+		goto unmarked;
 	}
+	line = malloc(olen + 1 + mlen + 1);
+	if (!line) {
+		ret = -ENOMEM;
+		goto unmarked;
+	}
+	sprintf(line, "%.*s%s%s", olen, olen ? old : "", olen ? " " : "", mark);
 	ret = fdt_setprop_string(fdt, node, "bootargs", line);
+	free(line);
+	if (!ret)
+		ret = fdt_pack(fdt);
+	if (ret)
+		goto unmarked;
+	printf("bootfip: bootargs += %s\n", mark);
+	return fdt;
+
+unmarked:
+	printf("bootfip: WARNING: cannot mark bootargs (%d), booting without homeiot.* marks\n", ret);
+	ret = fdt_open_into(src, fdt, size);
 	if (!ret)
 		ret = fdt_pack(fdt);
 	if (ret) {
-		printf("bootfip: marking bootargs failed (%d)\n", ret);
+		printf("bootfip: device tree copy failed (%d)\n", ret);
 		free(fdt);
 		return NULL;
 	}
-	printf("bootfip: bootargs += homeiot.bootsrc=%s homeiot.uboot=%s\n", bootsrc, uboot);
 	return fdt;
 }
 
