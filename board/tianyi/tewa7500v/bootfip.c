@@ -20,6 +20,7 @@
 #include <image.h>
 #include <malloc.h>
 #include <mtd.h>
+#include <version.h>
 #include <linux/bitops.h>
 #include <linux/libfdt.h>
 #include <linux/mtd/mtd.h>
@@ -331,6 +332,64 @@ static int hsan_merge_dtbo(const void *fdt0, u32 fdt0_size, u64 tail_avail,
 	printf("bootfip: no DTBO matched board_id=%u vendor_id=%s\n",
 	       want_bid, want_vid);
 	return -ENOENT;
+}
+
+/*
+ * 交给内核的设备树副本：在 /chosen/bootargs 末尾加 homeiot.bootsrc=<usb|net|flash|unknown> 与
+ * homeiot.uboot=<本版 U-Boot 的提交>，撤 TTL 之后在 Linux 里读 /proc/cmdline 就知道这次走的哪一级、跑的哪一版。
+ * 来源取 boot_usb/boot_net/boot_flash 设的 boot_source（flash-kernela 记为 flash）；提交取 PLAIN_VERSION 里 -g 之后的部分
+ * （setlocalversion 生成，未提交的改动带 -dirty）。返回新分配的副本（调用方 free），失败返回 NULL。
+ */
+#define HSAN_CMDLINE_ROOM	0x200U
+
+static void *hsan_mark_cmdline(const void *src)
+{
+	const char *bootsrc = env_get("boot_source");
+	const char *uboot = strstr(PLAIN_VERSION, "-g");
+	const char *old;
+	char line[1024];
+	void *fdt;
+	u32 size = fdt_totalsize(src) + HSAN_CMDLINE_ROOM;
+	int node, len = 0, ret;
+
+	uboot = uboot ? uboot + 2 : PLAIN_VERSION;
+	if (!bootsrc || !bootsrc[0])
+		bootsrc = "unknown";
+	else if (!strncmp(bootsrc, "flash", 5))
+		bootsrc = "flash";
+
+	fdt = memalign(8, size);
+	if (!fdt)
+		return NULL;
+	ret = fdt_open_into(src, fdt, size);
+	node = ret ? ret : fdt_path_offset(fdt, "/chosen");
+	if (node == -FDT_ERR_NOTFOUND)
+		node = fdt_add_subnode(fdt, 0, "chosen");
+	if (node < 0) {
+		printf("bootfip: /chosen unavailable (%d)\n", node);
+		free(fdt);
+		return NULL;
+	}
+	old = fdt_getprop(fdt, node, "bootargs", &len);
+	if (!old || len <= 1)
+		old = "";
+	len = snprintf(line, sizeof(line), "%s%shomeiot.bootsrc=%s homeiot.uboot=%s",
+		       old, old[0] ? " " : "", bootsrc, uboot);
+	if (len >= (int)sizeof(line)) {
+		printf("bootfip: bootargs too long to mark (%d B)\n", len);
+		free(fdt);
+		return NULL;
+	}
+	ret = fdt_setprop_string(fdt, node, "bootargs", line);
+	if (!ret)
+		ret = fdt_pack(fdt);
+	if (ret) {
+		printf("bootfip: marking bootargs failed (%d)\n", ret);
+		free(fdt);
+		return NULL;
+	}
+	printf("bootfip: bootargs += homeiot.bootsrc=%s homeiot.uboot=%s\n", bootsrc, uboot);
+	return fdt;
 }
 
 static bool hsan_fdt_decode_reg(const void *fdt, int node, u64 *out_base, u64 *out_size)
@@ -647,7 +706,16 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 	ret = hsan_merge_dtbo((const void *)src_dtb, dtb_size, tail_avail, &merged_dtb);
 	if (ret < 0)
 		return CMD_RET_FAILURE;
-	final_dtb_size = merged_dtb ? fdt_totalsize(merged_dtb) : dtb_size;
+	{
+		/* 之后设备树一律用堆上的副本 merged_dtb（无覆盖层时也复制一份） */
+		void *marked = hsan_mark_cmdline(merged_dtb ? merged_dtb : (const void *)src_dtb);
+
+		free(merged_dtb);
+		merged_dtb = marked;
+		if (!merged_dtb)
+			return CMD_RET_FAILURE;
+	}
+	final_dtb_size = fdt_totalsize(merged_dtb);
 	final_copy_size = (u64)ih_size + final_dtb_size;
 
 	reloc_dtb = (uintptr_t)ih_ep + ih_size;
@@ -689,7 +757,7 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 	}
 
 	/* 在写任何目标内存前预检并构造 flashinfo_reserved ATAG（坏块表扫描出错可安全退回试下一槽） */
-	ret = hsan_prepare_flashinfo_atags(merged_dtb ? merged_dtb : (const void *)src_dtb,
+	ret = hsan_prepare_flashinfo_atags(merged_dtb,
 					   ih_ep, final_copy_size, bl32_pc, bl32_len,
 					   &atag_plan);
 	if (ret) {
@@ -729,15 +797,11 @@ static int bootfip_mem(ulong fip_addr, u64 fip_size)
 	ep33->arg3 = src_payload;
 	ep33->arg4 = final_copy_size;
 
-	if (merged_dtb) {
-		memmove((void *)(uintptr_t)ih_ep, (const void *)src_payload, ih_size);
-		memcpy((void *)reloc_dtb, merged_dtb, final_dtb_size);
-		free(merged_dtb);
-		merged_dtb = NULL;
-	} else {
-		/* 无覆盖层时保留单次连续 memmove，避免源/目的重叠装载时破坏紧随内核的 DTB */
-		memmove((void *)(uintptr_t)ih_ep, (const void *)src_payload, final_copy_size);
-	}
+	/* 设备树已在堆上的副本里（合入覆盖层、标记命令行），内核先按 memmove 就位，再把副本拷到紧随内核处 */
+	memmove((void *)(uintptr_t)ih_ep, (const void *)src_payload, ih_size);
+	memcpy((void *)reloc_dtb, merged_dtb, final_dtb_size);
+	free(merged_dtb);
+	merged_dtb = NULL;
 
 	hsan_emit_flashinfo_atags(&atag_plan);
 	free(atag_plan.bbt);
