@@ -97,17 +97,19 @@ static int refresh_settings_from_env(void)
 		if (p != NULL)
 			in_port = dectoul(p, NULL);
 
+		/*
+		 * 对端 MAC 只在对端变了时清：环境里任何变量的改动（tftp 写 filesize、启动脚本里的一串 setenv）都会走到这里，一律清掉的话每次改环境之后的下一个输出都要先 ARP——等应答期间不读控制台、Ctrl-C 打断不了（最长 min(arptimeout, NC_ARP_WAIT_MAX_MS)），对端那一刻没应答时这一包丢掉、随后退避一段。
+		 * 对端是广播的照旧用广播 MAC；从广播换成单播（ncip 或 ipaddr、netmask 变了）、或单播的 IP 变了才强制重新 ARP。同一 IP 换了主机（MAC 变）而 ncip 没改时，输出发往旧 MAC，要把 ncip 改成别的值、出过一次 nc 输出之后再改回才重新 ARP。
+		 */
+		if (is_broadcast(ip))
+			memset(nc_ether, 0xff, sizeof(nc_ether));
+		else if (ip.s_addr != nc_ip.s_addr || is_broadcast_ethaddr(nc_ether))
+			memset(nc_ether, 0, sizeof(nc_ether));
+
 		nc_ip = ip;
 		nc_out_port = out_port;
 		nc_in_port = in_port;
 		env_changed_id = env_id;
-
-		if (is_broadcast(nc_ip))
-			/* broadcast MAC address */
-			memset(nc_ether, 0xff, sizeof(nc_ether));
-		else
-			/* force arp request */
-			memset(nc_ether, 0, sizeof(nc_ether));
 	}
 	return 0;
 }

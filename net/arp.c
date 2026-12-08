@@ -106,8 +106,8 @@ int arp_params_from_env(void)
 }
 
 /*
- * 把重发间隔的生效值写进 arptimeoutms，与现值逐字相同时不写：env_set() 每次都让环境序号加一，而 netconsole 见序号变了就重读设置、清掉缓存的对端 MAC，
- * 每次 ARP 都写的话，netconsole 输出做完一次 ARP，下一次输出又得 ARP（ARP 等待里 net_loop 的 ctrlc() 还会读走串口上已到的字节）。
+ * 把重发间隔的生效值写进 arptimeoutms，与现值逐字相同时不写：env_set() 每次都让环境序号加一，序号一变，netconsole 的下一个输出要按环境重读一遍设置，
+ * 输出 ARP 落空后的退避也随之解除（对端不在时又要多等一次 ARP）；每次 ARP 都写的话，这两件事在每次 ARP 之后都发生一遍。
  */
 static void arp_publish_timeout(void)
 {
