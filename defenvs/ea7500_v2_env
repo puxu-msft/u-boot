@@ -8,8 +8,8 @@ ncinport=6666
 ethaddr=60:38:e0:d1:89:38
 bootdelay=3
 loadaddr=0x82000000
-scriptaddr=0x82800000
-netscriptaddr=0x82900000
+scriptaddr=0x85000000
+netscriptaddr=0x85100000
 bootdir=ea7500-v2
 bootfile=ea7500-v2/boot.scr
 bootargs_base=console=ttyS0,115200 rootfstype=squashfs,jffs2
@@ -17,9 +17,9 @@ mtdids=nand0=nand0
 mtdparts=mtdparts=nand0:512k(boot),256k(u_env),256k(factory),256k(s_env),256k(devinfo),4m(u-boot2),122m(ubi),512k(bbt)
 recovery=0
 bootcmd=run ea_boot
-ea_boot=if test "${recovery}" = "1"; then run ea_recovery; else run ea_usb_boot; run ea_net_boot; run ea_nand_boot; fi
+ea_boot=setenv ea_net_tried; if test "${recovery}" = "1"; then run ea_recovery; else run ea_usb_boot; if test -z "${ea_net_tried}"; then run ea_net_boot; fi; run ea_nand_boot; fi
 ea_recovery=echo "EA7500v2 rescue order: network, USB, NAND"; run ea_net_boot; run ea_usb_boot; run ea_nand_boot
-ea_net_boot=setenv autoload no; setenv tftptimeout 1000; setenv tftptimeoutcountmax 1; setenv arptimeout 200; setenv arpretrycount 15; if tftpboot ${netscriptaddr} ${serverip}:${bootfile}; then echo "EA7500v2 network boot: fetched ${serverip}:${bootfile} (arp ${arptimeoutms} ms)"; setenv tftptimeout 5000; setenv tftptimeoutcountmax 10; setenv arpretrycount; source ${netscriptaddr}; fi; setenv tftptimeout 5000; setenv tftptimeoutcountmax 10; setenv arpretrycount
+ea_net_boot=setenv ea_net_tried 1; setenv autoload no; setenv tftptimeout 1000; setenv tftptimeoutcountmax 1; setenv arptimeout 200; setenv arpretrycount 15; if tftpboot ${netscriptaddr} ${serverip}:${bootfile}; then echo "EA7500v2 network boot: fetched ${serverip}:${bootfile} (arp ${arptimeoutms} ms)"; setenv tftptimeout 5000; setenv tftptimeoutcountmax 10; setenv arptimeout; setenv arpretrycount; setenv autoload; source ${netscriptaddr}; fi; setenv tftptimeout 5000; setenv tftptimeoutcountmax 10; setenv arptimeout; setenv arpretrycount; setenv autoload
 ea_usb_boot=usb start; setenv ea_usbdone; for ea_usbdev in 0 1 2 3 4 5 6; do if test -z "${ea_usbdone}"; then run ea_usb_scan; fi; done; setenv ea_usbdone
 ea_usb_scan=setenv ea_usbparts; if part list usb ${ea_usbdev} ea_usbparts; then env exists ea_usbparts || setenv ea_usbparts 0; for ea_usbpart in ${ea_usbparts}; do if test -z "${ea_usbdone}" && load usb ${ea_usbdev}:${ea_usbpart} ${scriptaddr} ${bootdir}/boot.scr; then setenv ea_usbdone 1; source ${scriptaddr}; fi; done; fi; setenv ea_usbparts
 ea_nand_boot=echo "EA7500v2 UBI boot: reading ubi0:kernel"; if ubi part ubi && ubi read ${loadaddr} kernel; then setenv bootargs "${bootargs_base}"; bootm ${loadaddr}; fi

@@ -81,6 +81,7 @@ int arp_timeout_from_env(void)
 
 	if (!s) {
 		arp_timeout = CONFIG_ARP_TIMEOUT;
+		env_set_ulong("arptimeoutms", arp_timeout);
 		return 0;
 	}
 	/* 只认十进制数字（不认 0x 前缀、正负号、空白与单位），最多 5 位，免得长数字回绕 */
@@ -93,6 +94,7 @@ int arp_timeout_from_env(void)
 		return -EINVAL;
 	}
 	arp_timeout = v;
+	env_set_ulong("arptimeoutms", arp_timeout);
 	return 0;
 }
 
