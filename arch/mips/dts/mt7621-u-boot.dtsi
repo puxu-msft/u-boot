@@ -45,6 +45,7 @@
 	bootph-all;
 };
 
+#ifdef CONFIG_SPL
 &binman {
 	u-boot-spl-ddr {
 		align = <8>;
@@ -109,3 +110,4 @@
 		};
 	};
 };
+#endif
