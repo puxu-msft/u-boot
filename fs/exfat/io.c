@@ -1003,6 +1003,7 @@ int exfat_fs_write(const char *filename, void *buf, loff_t offset,
 	ssize_t sz;
 	int err;
 
+	*actwrite = 0;
 	err = exfat_fs_remount_rw();
 	if (err)
 		return err;
@@ -1031,7 +1032,6 @@ int exfat_fs_write(const char *filename, void *buf, loff_t offset,
 
 	sz = exfat_generic_pwrite(&ctxt.ef, node, buf, len, offset);
 	if (sz < 0) {
-		*actwrite = 0;
 		err = -EINVAL;
 		goto exit;
 	}
