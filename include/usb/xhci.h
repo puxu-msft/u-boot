@@ -773,8 +773,10 @@ typedef enum {
 	/* Same as COMP_EP_STOPPED, but the transferred length in the event
 	 * is invalid */
 	COMP_STOP_INVAL, /* 27*/
+	/* Stopped - Short Packet (xHCI 1.0/1.1 Table 6-90; 0.96 曾复用为 COMP_DBG_ABORT) */
+	COMP_STOP_SHORT = 28,
 	/* Control Abort Error - Debug Capability - control pipe aborted */
-	COMP_DBG_ABORT, /* 28 */
+	COMP_DBG_ABORT = 28,
 	/* Max Exit Latency Too Large Error */
 	COMP_MEL_ERR,/* 29 */
 	/* TRB type 30 reserved */
@@ -1257,6 +1259,7 @@ int xhci_bulk_tx(struct usb_device *udev, unsigned long pipe,
 		 int length, void *buffer);
 int xhci_ctrl_tx(struct usb_device *udev, unsigned long pipe,
 		 struct devrequest *req, int length, void *buffer);
+int xhci_reset_ep(struct usb_device *udev, int ep_index);
 int xhci_check_maxpacket(struct usb_device *udev);
 void xhci_flush_cache(uintptr_t addr, u32 type_len);
 void xhci_inval_cache(uintptr_t addr, u32 type_len);

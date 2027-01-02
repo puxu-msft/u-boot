@@ -174,6 +174,21 @@ int usb_get_max_xfer_size(struct usb_device *udev, size_t *size)
 	return ops->get_max_xfer_size(bus, size);
 }
 
+int usb_reset_endpoint(struct usb_device *udev, unsigned long pipe)
+{
+	struct udevice *bus = udev->controller_dev;
+	struct dm_usb_ops *ops;
+
+	if (!bus)
+		return -ENOSYS;
+
+	ops = usb_get_ops(bus);
+	if (!ops->reset_endpoint)
+		return -ENOSYS;
+
+	return ops->reset_endpoint(bus, udev, pipe);
+}
+
 #if CONFIG_IS_ENABLED(UTHREAD)
 static struct uthread_mutex mutex = UTHREAD_MUTEX_INITIALIZER;
 #endif

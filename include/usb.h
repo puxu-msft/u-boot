@@ -800,6 +800,15 @@ struct dm_usb_ops {
 	 * driver to do just that.
 	 */
 	int (*lock_async)(struct udevice *udev, int lock);
+
+	/**
+	 * reset_endpoint() - Reset host-side state (such as data toggle) for an endpoint
+	 *
+	 * Called after CLEAR_FEATURE(ENDPOINT_HALT) so host controllers that
+	 * track data toggle in hardware (e.g. xHCI) stay in sync with the device.
+	 */
+	int (*reset_endpoint)(struct udevice *bus, struct usb_device *udev,
+			      unsigned long pipe);
 };
 
 #define usb_get_ops(dev)	((struct dm_usb_ops *)(dev)->driver->ops)
@@ -988,6 +997,15 @@ int usb_update_hub_device(struct usb_device *dev);
  * Return: 0 if OK, -ve on error
  */
 int usb_get_max_xfer_size(struct usb_device *dev, size_t *size);
+
+/**
+ * usb_reset_endpoint() - Reset HCD endpoint state (halt / data toggle)
+ *
+ * @dev:		USB device
+ * @pipe:		USB pipe identifying the endpoint
+ * Return: 0 if OK, -ENOSYS if unsupported, other -ve on error
+ */
+int usb_reset_endpoint(struct usb_device *dev, unsigned long pipe);
 
 /**
  * usb_emul_setup_device() - Set up a new USB device emulation

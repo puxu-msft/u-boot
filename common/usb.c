@@ -555,6 +555,11 @@ int usb_clear_halt(struct usb_device *dev, int pipe)
 
 	/* toggle is reset on clear */
 	usb_settoggle(dev, usb_pipeendpoint(pipe), usb_pipeout(pipe), 0);
+#if CONFIG_IS_ENABLED(DM_USB)
+	result = usb_reset_endpoint(dev, pipe);
+	if (result < 0 && result != -ENOSYS)
+		return result;
+#endif
 	return 0;
 }
 

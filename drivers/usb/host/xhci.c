@@ -460,17 +460,15 @@ static int xhci_configure_endpoints(struct usb_device *udev, bool ctx_change)
 	case COMP_SUCCESS:
 		debug("Successful %s command\n",
 			ctx_change ? "Evaluate Context" : "Configure Endpoint");
-		break;
+		xhci_acknowledge_event(ctrl);
+		return 0;
 	default:
 		printf("ERROR: %s command returned completion code %d.\n",
 			ctx_change ? "Evaluate Context" : "Configure Endpoint",
 			GET_COMP_CODE(le32_to_cpu(event->event_cmd.status)));
+		xhci_acknowledge_event(ctrl);
 		return -EINVAL;
 	}
-
-	xhci_acknowledge_event(ctrl);
-
-	return 0;
 }
 
 /**
@@ -1474,6 +1472,103 @@ int xhci_deregister(struct udevice *dev)
 	return 0;
 }
 
+static int xhci_reset_endpoint(struct udevice *dev, struct usb_device *udev,
+			       unsigned long pipe)
+{
+	struct xhci_ctrl *ctrl = dev_get_priv(dev);
+	struct xhci_virt_device *virt_dev;
+	struct xhci_container_ctx *out_ctx;
+	struct xhci_container_ctx *in_ctx;
+	struct xhci_input_control_ctx *ctrl_ctx;
+	struct xhci_slot_ctx *slot_ctx;
+	struct xhci_ep_ctx *out_ep_ctx;
+	struct xhci_ep_ctx *in_ep_ctx;
+	struct xhci_ring *ring;
+	union xhci_trb *event;
+	u32 ep_state;
+	u32 ep_flag;
+	int ep_index;
+	int ret;
+
+	if (!udev->slot_id || udev->devnum == ctrl->rootdev)
+		return 0;
+
+	ep_index = usb_pipe_ep_index(pipe);
+	if (ep_index <= 0 || ep_index >= MAX_EP_CTX_NUM)
+		return 0;
+
+	virt_dev = ctrl->devs[udev->slot_id];
+	if (!virt_dev)
+		return 0;
+
+	ring = virt_dev->eps[ep_index].ring;
+	if (!ring)
+		return 0;
+
+	out_ctx = virt_dev->out_ctx;
+	in_ctx = virt_dev->in_ctx;
+	xhci_inval_cache((uintptr_t)out_ctx->bytes, out_ctx->size);
+	out_ep_ctx = xhci_get_ep_ctx(ctrl, out_ctx, ep_index);
+	ep_state = le32_to_cpu(out_ep_ctx->ep_info) & EP_STATE_MASK;
+
+	/* 已处于 HALTED 时走 Reset Endpoint + Set TR Dequeue，同步清零硬件 Data Toggle */
+	if (ep_state == EP_STATE_HALTED)
+		return xhci_reset_ep(udev, ep_index);
+
+	if (ep_state != EP_STATE_RUNNING && ep_state != EP_STATE_STOPPED)
+		return 0;
+
+	/*
+	 * 按 xHCI 1.1 §4.6.6 / Linux xhci_endpoint_reset：对未停机的端点重置硬件 Data Toggle，
+	 * 须先 Stop Endpoint，再发同时置 Drop 与 Add 位的 Configure Endpoint。
+	 */
+	if (ep_state == EP_STATE_RUNNING) {
+		xhci_comp_code comp;
+
+		xhci_queue_command(ctrl, 0, udev->slot_id, ep_index, TRB_STOP_RING);
+		event = xhci_wait_for_event(ctrl, TRB_COMPLETION);
+		if (!event)
+			return -ETIMEDOUT;
+		comp = GET_COMP_CODE(le32_to_cpu(event->event_cmd.status));
+		BUG_ON(TRB_TO_SLOT_ID(le32_to_cpu(event->event_cmd.flags)) != udev->slot_id);
+		xhci_acknowledge_event(ctrl);
+		xhci_inval_cache((uintptr_t)out_ctx->bytes, out_ctx->size);
+		ep_state = le32_to_cpu(out_ep_ctx->ep_info) & EP_STATE_MASK;
+		if (comp != COMP_SUCCESS) {
+			if (ep_state == EP_STATE_HALTED)
+				return xhci_reset_ep(udev, ep_index);
+			if (ep_state != EP_STATE_STOPPED) {
+				printf("ERROR: Stop EP %d returned %d (state %u)\n",
+				       ep_index, comp, ep_state);
+				return -EINVAL;
+			}
+		}
+	}
+
+	ep_flag = 1U << (ep_index + 1);
+	memset(in_ctx->bytes, 0, in_ctx->size);
+	ctrl_ctx = xhci_get_input_control_ctx(in_ctx);
+	ctrl_ctx->drop_flags = cpu_to_le32(ep_flag);
+	ctrl_ctx->add_flags = cpu_to_le32(SLOT_FLAG | ep_flag);
+
+	xhci_slot_copy(ctrl, in_ctx, out_ctx);
+	slot_ctx = xhci_get_slot_ctx(ctrl, in_ctx);
+	slot_ctx->dev_state = 0;
+
+	xhci_endpoint_copy(ctrl, in_ctx, out_ctx, ep_index);
+	in_ep_ctx = xhci_get_ep_ctx(ctrl, in_ctx, ep_index);
+	in_ep_ctx->ep_info &= cpu_to_le32(~EP_STATE_MASK);
+	in_ep_ctx->deq = cpu_to_le64(xhci_trb_virt_to_dma(ring->enq_seg,
+							  ring->enqueue) |
+				     ring->cycle_state);
+	if (ctrl->quirks & XHCI_MTK_HOST)
+		in_ep_ctx->reserved[0] = cpu_to_le32(EP_BPKTS(1) | EP_BBM(1));
+
+	ret = xhci_configure_endpoints(udev, false);
+	xhci_inval_cache((uintptr_t)out_ctx->bytes, out_ctx->size);
+	return ret;
+}
+
 struct dm_usb_ops xhci_usb_ops = {
 	.control = xhci_submit_control_msg,
 	.bulk = xhci_submit_bulk_msg,
@@ -1481,4 +1576,5 @@ struct dm_usb_ops xhci_usb_ops = {
 	.alloc_device = xhci_alloc_device,
 	.update_hub_device = xhci_update_hub_device,
 	.get_max_xfer_size  = xhci_get_max_xfer_size,
+	.reset_endpoint = xhci_reset_endpoint,
 };

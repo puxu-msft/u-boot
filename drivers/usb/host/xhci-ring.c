@@ -506,33 +506,73 @@ union xhci_trb *xhci_wait_for_event(struct xhci_ctrl *ctrl, trb_type expected)
  * Send reset endpoint command for given endpoint. This recovers from a
  * halted endpoint (e.g. due to a stall error).
  */
-static void reset_ep(struct usb_device *udev, int ep_index)
+int xhci_reset_ep(struct usb_device *udev, int ep_index)
 {
 	struct xhci_ctrl *ctrl = xhci_get_ctrl(udev);
-	struct xhci_ring *ring =  ctrl->devs[udev->slot_id]->eps[ep_index].ring;
+	struct xhci_virt_device *virt_dev;
+	struct xhci_ep_ctx *ep_ctx;
+	struct xhci_ring *ring;
 	union xhci_trb *event;
+	xhci_comp_code comp;
+	u32 ep_state;
 	u64 addr;
 	u32 field;
+
+	if (!udev->slot_id || ep_index < 0 || ep_index >= MAX_EP_CTX_NUM)
+		return -EINVAL;
+
+	virt_dev = ctrl->devs[udev->slot_id];
+	if (!virt_dev)
+		return -EINVAL;
+
+	ring = virt_dev->eps[ep_index].ring;
+	if (!ring)
+		return -EINVAL;
 
 	printf("Resetting EP %d...\n", ep_index);
 	xhci_queue_command(ctrl, 0, udev->slot_id, ep_index, TRB_RESET_EP);
 	event = xhci_wait_for_event(ctrl, TRB_COMPLETION);
 	if (!event)
-		return;
+		return -ETIMEDOUT;
 
-	field = le32_to_cpu(event->trans_event.flags);
+	field = le32_to_cpu(event->event_cmd.flags);
+	comp = GET_COMP_CODE(le32_to_cpu(event->event_cmd.status));
 	BUG_ON(TRB_TO_SLOT_ID(field) != udev->slot_id);
 	xhci_acknowledge_event(ctrl);
+
+	/* 先作废输出上下文并核对端点状态；仅在 STOPPED 态下才合法发送 Set TR Dequeue（xHCI 1.1 §4.6.10） */
+	xhci_inval_cache((uintptr_t)virt_dev->out_ctx->bytes,
+			 virt_dev->out_ctx->size);
+	ep_ctx = xhci_get_ep_ctx(ctrl, virt_dev->out_ctx, ep_index);
+	ep_state = le32_to_cpu(ep_ctx->ep_info) & EP_STATE_MASK;
+	if (comp != COMP_SUCCESS &&
+	    !(comp == COMP_CTX_STATE && ep_state == EP_STATE_STOPPED)) {
+		printf("ERROR: Reset EP %d returned completion code %d (state %u)\n",
+		       ep_index, comp, ep_state);
+		return -EINVAL;
+	}
+
 	addr = xhci_trb_virt_to_dma(ring->enq_seg, ring->enqueue) |
 		ring->cycle_state;
 	xhci_queue_command(ctrl, addr, udev->slot_id, ep_index, TRB_SET_DEQ);
 	event = xhci_wait_for_event(ctrl, TRB_COMPLETION);
 	if (!event)
-		return;
+		return -ETIMEDOUT;
 
-	BUG_ON(TRB_TO_SLOT_ID(le32_to_cpu(event->event_cmd.flags)) != udev->slot_id ||
-	       GET_COMP_CODE(le32_to_cpu(event->event_cmd.status)) != COMP_SUCCESS);
+	field = le32_to_cpu(event->event_cmd.flags);
+	comp = GET_COMP_CODE(le32_to_cpu(event->event_cmd.status));
+	BUG_ON(TRB_TO_SLOT_ID(field) != udev->slot_id);
 	xhci_acknowledge_event(ctrl);
+
+	/* 硬件已更新输出上下文，必须作废缓存否则后续 prepare_ring 会读到旧状态 */
+	xhci_inval_cache((uintptr_t)virt_dev->out_ctx->bytes,
+			 virt_dev->out_ctx->size);
+	if (comp != COMP_SUCCESS) {
+		printf("ERROR: Set TR Deq EP %d returned completion code %d\n",
+		       ep_index, comp);
+		return -EINVAL;
+	}
+	return 0;
 }
 
 /*
@@ -540,47 +580,69 @@ static void reset_ep(struct usb_device *udev, int ep_index)
  * TRBs by setting the xHC's dequeue pointer to our enqueue pointer. The next
  * xhci_bulk_tx/xhci_ctrl_tx on this enpoint will add new transfers there and
  * ring the doorbell, causing this endpoint to start working again.
- * (Careful: This will BUG() when there was no transfer in progress. Shouldn't
- * happen in practice for current uses and is too complicated to fix right now.)
  */
 static void abort_td(struct usb_device *udev, int ep_index)
 {
 	struct xhci_ctrl *ctrl = xhci_get_ctrl(udev);
-	struct xhci_ring *ring =  ctrl->devs[udev->slot_id]->eps[ep_index].ring;
+	struct xhci_virt_device *virt_dev = ctrl->devs[udev->slot_id];
+	struct xhci_ring *ring = virt_dev->eps[ep_index].ring;
+	struct xhci_ep_ctx *ep_ctx;
 	union xhci_trb *event;
 	xhci_comp_code comp;
 	trb_type type;
+	u32 ep_state;
 	u64 addr;
 	u32 field;
 
 	xhci_queue_command(ctrl, 0, udev->slot_id, ep_index, TRB_STOP_RING);
 
-	event = xhci_wait_for_event(ctrl, TRB_NONE);
-	if (!event)
-		return;
-
-	type = TRB_FIELD_TO_TYPE(le32_to_cpu(event->event_cmd.flags));
-	if (type == TRB_TRANSFER) {
-		field = le32_to_cpu(event->trans_event.flags);
-		BUG_ON(TRB_TO_SLOT_ID(field) != udev->slot_id);
-		BUG_ON(TRB_TO_EP_INDEX(field) != ep_index);
-		BUG_ON(GET_COMP_CODE(le32_to_cpu(event->trans_event.transfer_len != COMP_STOP)));
-		xhci_acknowledge_event(ctrl);
-
-		event = xhci_wait_for_event(ctrl, TRB_COMPLETION);
+	/*
+	 * xHCI 1.1 §4.6.9：Stop Endpoint 生效前，已完成的迟到传输事件或三种合法 Stopped
+	 * 事件（26/27/28）均可能先于 Command Completion 到达；逐条确认直至拿到命令完成事件。
+	 */
+	for (;;) {
+		event = xhci_wait_for_event(ctrl, TRB_NONE);
 		if (!event)
 			return;
-		type = TRB_FIELD_TO_TYPE(le32_to_cpu(event->event_cmd.flags));
 
-	} else {
-		printf("abort_td: Expected a TRB_TRANSFER TRB first\n");
+		type = TRB_FIELD_TO_TYPE(le32_to_cpu(event->event_cmd.flags));
+		if (type == TRB_TRANSFER) {
+			field = le32_to_cpu(event->trans_event.flags);
+			comp = GET_COMP_CODE(le32_to_cpu(event->trans_event.transfer_len));
+			if (TRB_TO_SLOT_ID(field) != udev->slot_id ||
+			    TRB_TO_EP_INDEX(field) != ep_index)
+				debug("abort_td: skipping transfer event slot %u ep %u cc %d\n",
+				      TRB_TO_SLOT_ID(field),
+				      TRB_TO_EP_INDEX(field), comp);
+			else if (comp != COMP_STOP && comp != COMP_STOP_INVAL &&
+				 comp != COMP_STOP_SHORT &&
+				 comp != COMP_SUCCESS && comp != COMP_SHORT_TX)
+				debug("abort_td: late transfer error cc %d on ep %d\n",
+				      comp, ep_index);
+			xhci_acknowledge_event(ctrl);
+			continue;
+		}
+		if (type == TRB_COMPLETION)
+			break;
+		xhci_acknowledge_event(ctrl);
 	}
 
 	comp = GET_COMP_CODE(le32_to_cpu(event->event_cmd.status));
-	BUG_ON(type != TRB_COMPLETION ||
-		TRB_TO_SLOT_ID(le32_to_cpu(event->event_cmd.flags)) != udev->slot_id ||
-		(comp != COMP_SUCCESS && comp != COMP_CTX_STATE));
+	BUG_ON(TRB_TO_SLOT_ID(le32_to_cpu(event->event_cmd.flags)) != udev->slot_id ||
+	       (comp != COMP_SUCCESS && comp != COMP_CTX_STATE));
 	xhci_acknowledge_event(ctrl);
+
+	xhci_inval_cache((uintptr_t)virt_dev->out_ctx->bytes,
+			 virt_dev->out_ctx->size);
+	ep_ctx = xhci_get_ep_ctx(ctrl, virt_dev->out_ctx, ep_index);
+	ep_state = le32_to_cpu(ep_ctx->ep_info) & EP_STATE_MASK;
+	if (ep_state == EP_STATE_HALTED) {
+		xhci_reset_ep(udev, ep_index);
+		return;
+	}
+	if (ep_state != EP_STATE_STOPPED)
+		return;
+
 	addr = xhci_trb_virt_to_dma(ring->enq_seg, ring->enqueue) |
 		ring->cycle_state;
 	xhci_queue_command(ctrl, addr, udev->slot_id, ep_index, TRB_SET_DEQ);
@@ -588,9 +650,14 @@ static void abort_td(struct usb_device *udev, int ep_index)
 	if (!event)
 		return;
 
-	BUG_ON(TRB_TO_SLOT_ID(le32_to_cpu(event->event_cmd.flags)) != udev->slot_id ||
-	       GET_COMP_CODE(le32_to_cpu(event->event_cmd.status)) != COMP_SUCCESS);
+	comp = GET_COMP_CODE(le32_to_cpu(event->event_cmd.status));
+	BUG_ON(TRB_TO_SLOT_ID(le32_to_cpu(event->event_cmd.flags)) != udev->slot_id);
 	xhci_acknowledge_event(ctrl);
+	xhci_inval_cache((uintptr_t)virt_dev->out_ctx->bytes,
+			 virt_dev->out_ctx->size);
+	if (comp != COMP_SUCCESS)
+		printf("ERROR: abort_td Set TR Deq EP %d returned %d\n",
+		       ep_index, comp);
 }
 
 static void record_transfer_result(struct usb_device *udev,
@@ -654,8 +721,13 @@ int xhci_bulk_tx(struct usb_device *udev, unsigned long pipe,
 	u64 addr;
 	int ret;
 	u32 trb_fields[4];
-	u64 buf_64 = xhci_dma_map(ctrl, buffer, length);
+	u64 buf_64;
 	dma_addr_t last_transfer_trb_addr;
+	dma_addr_t trb_addrs[TRBS_PER_SEGMENT];
+	int trb_cum_len[TRBS_PER_SEGMENT];
+	int queued_trbs = 0;
+	bool short_rx = false;
+	int short_act_len = 0;
 	int available_length;
 
 	debug("dev=%p, pipe=%lx, buffer=%p, length=%d\n",
@@ -664,6 +736,10 @@ int xhci_bulk_tx(struct usb_device *udev, unsigned long pipe,
 	available_length = length;
 	ep_index = usb_pipe_ep_index(pipe);
 	virt_dev = ctrl->devs[slot_id];
+
+	ring = virt_dev->eps[ep_index].ring;
+	if (!ring)
+		return -EINVAL;
 
 	xhci_inval_cache((uintptr_t)virt_dev->out_ctx->bytes,
 			 virt_dev->out_ctx->size);
@@ -675,12 +751,24 @@ int xhci_bulk_tx(struct usb_device *udev, unsigned long pipe,
 	 * the next transfer. It is the responsibility of the upper layer to
 	 * have dealt with whatever caused the error.
 	 */
-	if ((le32_to_cpu(ep_ctx->ep_info) & EP_STATE_MASK) == EP_STATE_HALTED)
-		reset_ep(udev, ep_index);
+	if ((le32_to_cpu(ep_ctx->ep_info) & EP_STATE_MASK) == EP_STATE_HALTED) {
+		ret = xhci_reset_ep(udev, ep_index);
+		if (ret < 0)
+			return ret;
+	}
 
-	ring = virt_dev->eps[ep_index].ring;
-	if (!ring)
-		return -EINVAL;
+	/*
+	 * XXX: Calling routine prepare_ring() called in place of
+	 * prepare_trasfer() as there in 'Linux' since we are not
+	 * maintaining multiple TDs/transfer at the same time.
+	 */
+	ret = prepare_ring(ctrl, ring,
+			   le32_to_cpu(ep_ctx->ep_info) & EP_STATE_MASK);
+	if (ret < 0)
+		return ret;
+
+	/* 延后到前置检查与端点恢复全部通过后再做 DMA 映射，避免早退漏 unmap */
+	buf_64 = xhci_dma_map(ctrl, buffer, length);
 
 	/*
 	 * How much data is (potentially) left before the 64KB boundary?
@@ -705,16 +793,6 @@ int xhci_bulk_tx(struct usb_device *udev, unsigned long pipe,
 		num_trbs++;
 		running_total += TRB_MAX_BUFF_SIZE;
 	}
-
-	/*
-	 * XXX: Calling routine prepare_ring() called in place of
-	 * prepare_trasfer() as there in 'Linux' since we are not
-	 * maintaining multiple TDs/transfer at the same time.
-	 */
-	ret = prepare_ring(ctrl, ring,
-			   le32_to_cpu(ep_ctx->ep_info) & EP_STATE_MASK);
-	if (ret < 0)
-		return ret;
 
 	/*
 	 * Don't give the first TRB to the hardware (by toggling the cycle bit)
@@ -787,6 +865,11 @@ int xhci_bulk_tx(struct usb_device *udev, unsigned long pipe,
 		trb_fields[3] = field | TRB_TYPE(TRB_NORMAL);
 
 		last_transfer_trb_addr = queue_trb(ctrl, ring, (num_trbs > 1), trb_fields);
+		if (queued_trbs < TRBS_PER_SEGMENT) {
+			trb_addrs[queued_trbs] = last_transfer_trb_addr;
+			trb_cum_len[queued_trbs] = running_total + trb_buff_len;
+			queued_trbs++;
+		}
 
 		--num_trbs;
 
@@ -806,17 +889,47 @@ again:
 	if (!event) {
 		debug("XHCI bulk transfer timed out, aborting...\n");
 		abort_td(udev, ep_index);
+		xhci_dma_unmap(ctrl, buf_64, length);
 		udev->status = USB_ST_NAK_REC;  /* closest thing to a timeout */
 		udev->act_len = 0;
 		return -ETIMEDOUT;
 	}
 
-	if ((uintptr_t)(le64_to_cpu(event->trans_event.buffer)) !=
-	    (uintptr_t)last_transfer_trb_addr) {
-		available_length -=
-			(int)EVENT_TRB_LEN(le32_to_cpu(event->trans_event.transfer_len));
-		xhci_acknowledge_event(ctrl);
-		goto again;
+	{
+		dma_addr_t ev_buf = (dma_addr_t)le64_to_cpu(event->trans_event.buffer);
+		xhci_comp_code comp =
+			GET_COMP_CODE(le32_to_cpu(event->trans_event.transfer_len));
+		int ev_rem = (int)EVENT_TRB_LEN(le32_to_cpu(event->trans_event.transfer_len));
+		int ev_cum_len = available_length;
+		int i;
+
+		for (i = 0; i < queued_trbs; i++) {
+			if (trb_addrs[i] == ev_buf) {
+				ev_cum_len = trb_cum_len[i];
+				break;
+			}
+		}
+
+		if (ev_buf != last_transfer_trb_addr) {
+			/*
+			 * xHCI 1.1 §4.10.1.1.2 / §6.4.2.1：非末 TRB 仅在成功或短包时会继续到达末 TRB 事件；
+			 * 短包首事件即给出截至该 TRB 的实际长度（末 TRB 可能重复残量，不能再减一次）；
+			 * 任何错误都会停机端点，按该 TRB 累计长度算出实传字节并立即结束等待。
+			 */
+			if (comp == COMP_SHORT_TX) {
+				if (!short_rx) {
+					short_rx = true;
+					short_act_len = max(0, ev_cum_len - ev_rem);
+				}
+				xhci_acknowledge_event(ctrl);
+				goto again;
+			}
+			if (comp == COMP_SUCCESS) {
+				xhci_acknowledge_event(ctrl);
+				goto again;
+			}
+			available_length = ev_cum_len;
+		}
 	}
 
 	field = le32_to_cpu(event->trans_event.flags);
@@ -824,6 +937,8 @@ again:
 	BUG_ON(TRB_TO_EP_INDEX(field) != ep_index);
 
 	record_transfer_result(udev, event, available_length);
+	if (short_rx)
+		udev->act_len = short_act_len;
 	xhci_acknowledge_event(ctrl);
 	xhci_inval_cache((uintptr_t)buffer, length);
 	xhci_dma_unmap(ctrl, buf_64, length);
@@ -1017,7 +1132,7 @@ int xhci_ctrl_tx(struct usb_device *udev, unsigned long pipe,
 	record_transfer_result(udev, event, length);
 	xhci_acknowledge_event(ctrl);
 	if (udev->status == USB_ST_STALLED) {
-		reset_ep(udev, ep_index);
+		xhci_reset_ep(udev, ep_index);
 		return -EPIPE;
 	}
 
